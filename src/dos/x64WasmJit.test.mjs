@@ -1655,3 +1655,55 @@ test('24. X64WasmJit keeps origCr8 in sync after mid-burst CR8 lowering before C
 	assert.equal(cpu.cr8, 0n, 'Expected final eng.cr8=0 after mid-burst 0->0xD->2->0 transition');
 });
 
+test('25. X64WasmJit caps funcTable without growing past 1024, executes overflow blocks, and recycles slots on clearCache', () => {
+	const phys = new SimplePhysMemory(16 * 1024 * 1024);
+	const cpu = new X64Engine(phys);
+	setupIdentity4LevelPaging(phys, cpu);
+	cpu.jit.hotThreshold = 1;
+
+	const initLen = cpu.jit.funcTable ? cpu.jit.funcTable.length : 0;
+	const blockCount = 1200;
+	const baseAddr = 0x20000n;
+	for (let i = 0; i < blockCount; i++) {
+		const addr = baseAddr + BigInt(i * 16);
+		// mov eax, imm32; hlt
+		phys.loadBytes(addr, [
+			0xB8, i & 0xFF, (i >>> 8) & 0xFF, (i >>> 16) & 0xFF, (i >>> 24) & 0xFF,
+			0xF4,
+		]);
+	}
+
+	// Execute all 1200 distinct blocks, exceeding the 1023 usable funcTable slots.
+	for (let i = 0; i < blockCount; i++) {
+		cpu.rip = baseAddr + BigInt(i * 16);
+		cpu.regs[REG_RAX] = 0xDEADBEEFn;
+		const ran = cpu.jit.tryExecuteBurst(4);
+		assert.equal(ran >= 1, true, `Expected block ${i} to run in JIT`);
+		assert.equal(cpu.regs[REG_RAX], BigInt(i), `Expected block ${i} to set RAX=${i}`);
+	}
+
+	if (cpu.jit.funcTable !== null) {
+		assert.equal(cpu.jit.funcTable.length, initLen, 'Expected funcTable not to grow past initial cap');
+		assert.equal(initLen <= 1024, true, `Expected funcTable cap <= 1024, got ${initLen}`);
+		assert.equal(cpu.jit.blocks.size, blockCount, 'Expected all 1200 blocks cached');
+		let tableBacked = 0;
+		let overflow = 0;
+		for (const b of cpu.jit.blocks.values()) {
+			if (b.tableIdx > 0) tableBacked++;
+			else overflow++;
+		}
+		assert.equal(tableBacked, initLen - 1, `Expected ${initLen - 1} table-backed blocks, got ${tableBacked}`);
+		assert.equal(overflow, blockCount - (initLen - 1), 'Expected overflow blocks with tableIdx=0');
+
+		// Verify clearCache releases all table slots and subsequent compiles recycle them without growth.
+		cpu.jit.clearCache();
+		assert.equal(cpu.jit.freeTableSlots.length, initLen - 1, 'Expected all table slots returned to freeTableSlots');
+		cpu.rip = baseAddr;
+		cpu.regs[REG_RAX] = 0xCAFEBABEn;
+		assert.equal(cpu.jit.tryExecuteBurst(4) >= 1, true);
+		assert.equal(cpu.regs[REG_RAX], 0n);
+		assert.equal(cpu.jit.freeTableSlots.length, initLen - 2, 'Expected recycled slot consumed after clearCache');
+		assert.equal(cpu.jit.funcTable.length, initLen, 'Expected funcTable length unchanged after recycle');
+	}
+});
+

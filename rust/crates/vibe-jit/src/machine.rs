@@ -5063,6 +5063,21 @@ unsafe extern "C" fn seg_ver(ctx: *mut c_void, _st: *mut JitState, is_write: u32
 	if priv_ok && type_ok { 1 } else { 0 }
 }
 
+/// Derives `(pressure_blocks, max_live_blocks)` from `max_arena_bytes`.
+/// Scaling from arena size avoids flushing large native arenas (for example 768 MiB
+/// Bits32 arenas hosting >750K Tiny10 blocks) at a hardcoded 500K block cap, while
+/// tightening smaller arenas proportionally.
+fn live_block_limits(max_arena_bytes: usize) -> (usize, usize) {
+	// Win10 x86 raw AOT averages ~768-820 code bytes/block; 768 B/block yields:
+	// - 384 MiB (wasm32): pressure 393,216, max 524,288
+	// - 512 MiB (Bits64): pressure 524,286, max 699,050
+	// - 768 MiB (Bits32 native): pressure 786,432, max 1,048,576
+	const BYTES_PER_LIVE_BLOCK: usize = 768;
+	let max_live_blocks = (max_arena_bytes / BYTES_PER_LIVE_BLOCK).max(1);
+	let pressure_blocks = (max_live_blocks / 4) * 3;
+	(pressure_blocks, max_live_blocks)
+}
+
 impl BlockExecutor for JitExecutor {
 	fn execute(&mut self, cpu: &mut Cpu, board: &mut Board, max: u64) -> Option<u64> {
 		self.last_budget_tail = false;
@@ -5284,9 +5299,11 @@ impl BlockExecutor for JitExecutor {
 			#[cfg(target_arch = "wasm32")]
 			Mode::Bits32 | Mode::Bits16 => 384 * 1024 * 1024,
 		});
-		// Win10 ntoskrnl + win32k boot exceeds 200k live blocks before max_arena_bytes is full.
+		// Scale live_blocks limits with max_arena_bytes so larger native arenas (for example
+		// 768 MiB Bits32 with >750K Tiny10 blocks) do not flush prematurely at 500K blocks.
+		let (pressure_blocks, max_live_blocks) = live_block_limits(max_arena_bytes);
 		let (live_blocks, arena_bytes) = self.jit.as_ref().map_or((0, 0), |j| (j.live_blocks(), j.arena_bytes()));
-		let arena_pressure = live_blocks >= 350_000 || arena_bytes >= (max_arena_bytes / 4) * 3;
+		let arena_pressure = live_blocks >= pressure_blocks || arena_bytes >= (max_arena_bytes / 4) * 3;
 		if self.hot_auto && arena_pressure {
 			if self.hot == DEFAULT_HOT_WARM {
 				// Step warm 64-bit HOT=4 back up to HOT=16 under arena pressure to prevent
@@ -5304,7 +5321,7 @@ impl BlockExecutor for JitExecutor {
 				}
 			}
 		}
-		if live_blocks > 500_000 || arena_bytes > max_arena_bytes {
+		if live_blocks > max_live_blocks || arena_bytes > max_arena_bytes {
 			// compiled code is freed only by a full flush
 			self.jit.as_mut().unwrap().flush();
 			self.ctx.code_map.clear();
@@ -7885,5 +7902,31 @@ mod tests {
 		ex.ctx.cpu = std::ptr::null_mut();
 		ex.ctx.board = std::ptr::null_mut();
 		ex.ctx.st = std::ptr::null_mut();
+	}
+
+	#[test]
+	fn live_block_limits_scale_with_arena_size() {
+		let mib = 1024 * 1024;
+		let (p384, m384) = live_block_limits(384 * mib);
+		assert_eq!(m384, 524_288);
+		assert_eq!(p384, 393_216);
+
+		let (p512, m512) = live_block_limits(512 * mib);
+		assert_eq!(m512, 699_050);
+		assert!(p512 < m512 && p512 > p384);
+
+		// 768 MiB native Bits32 arena must hold Tiny10's >766K mapped blocks without flushing.
+		let (p768, m768) = live_block_limits(768 * mib);
+		assert_eq!(m768, 1_048_576);
+		assert_eq!(p768, 786_432);
+		assert!(766_164 < m768);
+		assert!(766_164 < p768);
+
+		let (p1024, m1024) = live_block_limits(1024 * mib);
+		assert!(m1024 > m768 && p1024 > p768);
+
+		let (p_tiny, m_tiny) = live_block_limits(0);
+		assert_eq!(m_tiny, 1);
+		assert_eq!(p_tiny, 0);
 	}
 }

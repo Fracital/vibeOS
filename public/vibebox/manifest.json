@@ -36,27 +36,27 @@
 	"targets": {
 		"linux-x86_64": {
 			"archive": "vibebox.tar.xz",
-			"archiveBytes": 29514404,
-			"archiveSha256": "e8445f325fd337029a6b206e5889c8b22632b993060240a81ce245793069d7c2",
-			"binaryBytes": 122302336,
-			"binarySha256": "73ed0bc31f66905853efe422cc8711c5d4ad64e3b5d3d77c537890775780db2a",
-			"sourceSha256": "a220a0763c6d849248e4d6e6adf64503286a87f8c258d383f1158e2e21178ea8",
+			"archiveBytes": 29514852,
+			"archiveSha256": "1947803e089ceb54cc9ae3454f930cff72a303f6b475e97217b96285bb726315",
+			"binaryBytes": 122314624,
+			"binarySha256": "1952cfacbceeba63a0ef533e498accb975251c309def1ad9643a615c8752c749",
+			"sourceSha256": "48aeabbb9bd6d483fbded3d09c141c8ee0276d196e311d0b1faa67a25bf125bb",
 			"chunked": true,
 			"parts": [
 				{
 					"name": "vibebox.tar.xz.part-aa",
 					"bytes": 12582912,
-					"sha256": "59629ea6d3e17b8a4800b6146183e1a16e67ef9b03387d28cff87f0cf61bcea4"
+					"sha256": "d9466d6799f56b292f803823add24f4ead68d6ef3d581c158bba0131d2957692"
 				},
 				{
 					"name": "vibebox.tar.xz.part-ab",
 					"bytes": 12582912,
-					"sha256": "1bb797c245602de8c99ee0dee804bf389723fa040b3b20379570096df4e79c65"
+					"sha256": "973e83203c810488f324eb4914841758514e95aa97e7fd5f0d63bca4d6dfe3fe"
 				},
 				{
 					"name": "vibebox.tar.xz.part-ac",
-					"bytes": 4348580,
-					"sha256": "1543c4a21d8285eb1a0a33b8b6d56690d13b854ee76e3141fe425a00cdc7a9bf"
+					"bytes": 4349028,
+					"sha256": "8be464647765ba56cfbec55a8f671037db217b572d6c98a838df7d3ddd1b72ea"
 				}
 			]
 		}

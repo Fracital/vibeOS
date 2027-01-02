@@ -1628,8 +1628,8 @@ export class VibeDosMachine {
 	}
 
 	getScreenSize(): { width: number; height: number } {
-		if (this.svga.isEnabled()) {
-			const mode = this.svga.getMode();
+		if (this.svga.isActiveForRender()) {
+			const mode = this.svga.getActiveMode();
 			return { width: mode.width, height: mode.height };
 		}
 		return { width: this.vga.width, height: this.vga.height };
@@ -1639,7 +1639,7 @@ export class VibeDosMachine {
 		if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
 			return this.svga.getPreferredDisplaySize();
 		}
-		if ((this.cpu.mmu.cr0 & 1) === 0 && !this.svga.isEnabled() && this.vga.isTextMode()) {
+		if ((this.cpu.mmu.cr0 & 1) === 0 && !this.svga.isActiveForRender() && this.vga.isTextMode()) {
 			this.vga.resizeTextMode(width, height);
 		}
 		// Clamp to desktop-safe bounds and snap width to a multiple of 8 (scanline alignment)
@@ -1653,12 +1653,12 @@ export class VibeDosMachine {
 		const size = deferSvgaPref
 			? { width: alignedW, height: alignedH }
 			: this.svga.setPreferredDisplaySize(alignedW, alignedH);
-		const activeMode = this.svga.isEnabled() ? this.svga.getMode() : null;
+		const activeMode = this.svga.isActiveForRender() ? this.svga.getActiveMode() : null;
 		const bpp = activeMode && activeMode.bpp >= 16 ? activeMode.bpp : 32;
 		this.vmmDev.setDisplayChangeRequest(size.width, size.height, bpp);
 		if (
 			(this.vmmDev.getGuestFilterMask() & VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST) === 0 &&
-			this.svga.isEnabled() &&
+			this.svga.isActiveForRender() &&
 			(this.cpu.mmu.cr0 & 1) !== 0 &&
 			(this.cpu.mmu.cr0 & 0x8000_0000) !== 0
 		) {
@@ -1672,8 +1672,8 @@ export class VibeDosMachine {
 	}
 
 	isVideoDirty(): boolean {
-		if (this.svga.isEnabled()) {
-			return this.svga.dirty || (this.vga.dacDirty && this.svga.getMode().bpp === 8);
+		if (this.svga.isActiveForRender()) {
+			return this.svga.dirty || (this.vga.dacDirty && this.svga.getActiveMode().bpp === 8);
 		}
 		return this.vga.dirty;
 	}
@@ -1683,8 +1683,10 @@ export class VibeDosMachine {
 		forceFull = false,
 		checkTextBlink = false,
 	): { frame: VideoFrame; dirtyY0: number; dirtyY1: number } | null {
-		if (this.svga.isEnabled()) {
-			if (this.vga.dacDirty && this.svga.getMode().bpp === 8) {
+		if (this.svga.isActiveForRender()) {
+			this.svga.tickModeSwitchHold();
+			const mode = this.svga.getActiveMode();
+			if (this.vga.dacDirty && mode.bpp === 8) {
 				const dac = this.vga.dac;
 				for (let i = 0; i < 256; i++) {
 					const off = i * 3;
@@ -1701,7 +1703,6 @@ export class VibeDosMachine {
 				this.vga.dacDirty = false;
 			}
 			if (!forceFull && !this.svga.dirty) return null;
-			const mode = this.svga.getMode();
 			const y0 = forceFull ? 0 : Math.max(0, Math.min(mode.height, this.svga.dirtyY0));
 			const y1 = forceFull ? mode.height : Math.max(y0, Math.min(mode.height, this.svga.dirtyY1));
 			if (!forceFull && y1 <= y0) {
@@ -1745,8 +1746,9 @@ export class VibeDosMachine {
 	}
 
 	renderFrame(target?: Uint8ClampedArray | Uint8Array): VideoFrame {
-		if (this.svga.isEnabled()) {
-			if (this.vga.dacDirty && this.svga.getMode().bpp === 8) {
+		if (this.svga.isActiveForRender()) {
+			this.svga.tickModeSwitchHold();
+			if (this.vga.dacDirty && this.svga.getActiveMode().bpp === 8) {
 				const dac = this.vga.dac;
 				for (let i = 0; i < 256; i++) {
 					const off = i * 3;

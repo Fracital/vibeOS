@@ -409,8 +409,11 @@ const DISPATCH_MASK = DISPATCH_SLOTS - 1;
 const DISPATCH_RIP_OFF = 16384; // 4096 * 8 = 32768 bytes -> 16384..49151
 const DISPATCH_IDX_OFF = 49152; // 4096 * 4 = 16384 bytes -> 49152..65535
 
+// Keep funcTable fixed-size so V8 never runs WebAssemblyTableGrow / NewWasmDispatchTable
+// across thousands of live instances (O(instances * tableLength) heap blowup).
+// Overflow blocks compile with useTailCall=false and omit the table import entirely.
 const FUNC_TABLE_INIT = 1024;
-const FUNC_TABLE_MAX = 131072;
+const FUNC_TABLE_MAX = 1024;
 
 const HAS_WASM_TAIL_CALL = (() => {
 	try {
@@ -3281,6 +3284,10 @@ export class X64WasmJit {
 		}
 	}
 
+	private canAllocateTableSlot(): boolean {
+		return this.funcTable !== null && (this.freeTableSlots.length > 0 || this.nextTableIdx < FUNC_TABLE_MAX);
+	}
+
 	private releaseTableSlot(b: CompiledX64Block): void {
 		if (b.tableIdx > 0 && this.funcTable !== null) {
 			this.funcTable.set(b.tableIdx, null);
@@ -4779,7 +4786,7 @@ export class X64WasmJit {
 		targetPaddrNum: number,
 		rootKey: string,
 	): CompiledX64Block | null {
-		const useTailCall = this.funcTable !== null;
+		const useTailCall = this.canAllocateTableSlot();
 		const imports = isUser ? this.userImports : this.kernelImports;
 		const smcEpochAtStart = this.coherency.getSmcEpoch();
 		const uncompSet = isUser ? this.uncompilableU : this.uncompilableK;
@@ -4816,7 +4823,7 @@ export class X64WasmJit {
 				try {
 					const fn = this.instantiateSharedExport(sharedHit, imports, isUser);
 					const key = it.paddrNum === targetPaddrNum ? rootKey : '';
-					const compiled = this.buildCompiledBlock(key, it.startRip, physStart, physPage, isUser, fn, sharedHit);
+					const compiled = this.buildCompiledBlock(key, it.startRip, physStart, physPage, isUser, fn, sharedHit, null, null, useTailCall);
 					this.installCompiledBlock(compiled, it.paddrNum, physPage, it.fastSlot);
 					if (it.paddrNum === targetPaddrNum) targetBlock = compiled;
 					continue;
@@ -4871,7 +4878,7 @@ export class X64WasmJit {
 	): CompiledX64Block | null {
 		const rootWin = this.readCodeWindow(rootRip, rootPhysStart, isUser);
 		if (rootWin === null) return null;
-		const useTailCall = this.funcTable !== null;
+		const useTailCall = this.canAllocateTableSlot();
 		const imports = isUser ? this.userImports : this.kernelImports;
 		if (this.coherency.getMemberCount() > 1) {
 			const sharedHit = this.coherency.lookupSharedModule(
@@ -4888,7 +4895,7 @@ export class X64WasmJit {
 			if (sharedHit !== undefined) {
 				try {
 					const fn = this.instantiateSharedExport(sharedHit, imports, isUser);
-					const compiled = this.buildCompiledBlock(rootKey, rootRip, rootPhysStart, rootPhysPage, isUser, fn, sharedHit);
+					const compiled = this.buildCompiledBlock(rootKey, rootRip, rootPhysStart, rootPhysPage, isUser, fn, sharedHit, null, null, useTailCall);
 					this.installCompiledBlock(compiled, rootPaddrNum, rootPhysPage, rootFastSlot);
 					return compiled;
 				} catch {
@@ -4945,7 +4952,7 @@ export class X64WasmJit {
 			}
 			const inst = new WebAssembly.Instance(mod, imports);
 			const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
-			const compiled = this.buildCompiledBlock(rootKey, rootRip, rootPhysStart, rootPhysPage, isUser, fn, em.meta, takenGlobal, fallthroughGlobal);
+			const compiled = this.buildCompiledBlock(rootKey, rootRip, rootPhysStart, rootPhysPage, isUser, fn, em.meta, takenGlobal, fallthroughGlobal, useTailCall);
 			this.installCompiledBlock(compiled, rootPaddrNum, rootPhysPage, rootFastSlot);
 			if (edgeGlobals >= 1 && compiled.targetRip >= 0n) {
 				const tLo = Number(BigInt.asUintN(32, compiled.targetRip));
@@ -5011,7 +5018,7 @@ export class X64WasmJit {
 			);
 			const inst = new WebAssembly.Instance(mod, imports);
 			const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
-			const compiled = this.buildCompiledBlock(key, b.startRip, b.physStart, b.physPage, b.isUser, fn, b);
+			const compiled = this.buildCompiledBlock(key, b.startRip, b.physStart, b.physPage, b.isUser, fn, b, null, null, useTailCall);
 			this.installCompiledBlock(compiled, b.paddrNum, b.physPage, b.fastSlot);
 			return compiled;
 		} catch {
@@ -5097,6 +5104,10 @@ export class X64WasmJit {
 			if (compiled.key.length === 0) {
 				compiled.key = `${compiled.isUser ? 'u' : 'k'}:${compiled.startRip.toString(16)}:${compiled.physStart.toString(16)}`;
 			}
+			const prevAlias = this.blocksAlias.get(compiled.key);
+			if (prevAlias !== undefined && prevAlias !== compiled) {
+				this.retireBlock(prevAlias);
+			}
 			this.blocksAlias.set(compiled.key, compiled);
 		}
 		if (compiled.secondPhysPage < 0n) {
@@ -5180,7 +5191,7 @@ export class X64WasmJit {
 			}
 		}
 
-		const useTailCall = this.funcTable !== null;
+		const useTailCall = this.canAllocateTableSlot();
 		const imports = isUser ? this.userImports : this.kernelImports;
 		const startLo32 = Number(BigInt.asUintN(32, startRip));
 		const startHi32 = Number(BigInt.asUintN(32, startRip >> 32n));
@@ -5189,7 +5200,7 @@ export class X64WasmJit {
 		const buildBlock = (
 			fn: (maxInstrs: number, prevExec: number) => number,
 			meta: X64BlockMeta,
-		): CompiledX64Block => this.buildCompiledBlock(key, startRip, physStart, physPage, isUser, fn, meta);
+		): CompiledX64Block => this.buildCompiledBlock(key, startRip, physStart, physPage, isUser, fn, meta, null, null, useTailCall);
 
 		const sharedHit = this.coherency.lookupSharedModule(
 			physStartNum,
@@ -5317,19 +5328,20 @@ export class X64WasmJit {
 		meta: X64BlockMeta,
 		takenGlobal: WebAssembly.Global | null = null,
 		fallthroughGlobal: WebAssembly.Global | null = null,
+		allocateTableSlot = true,
 	): CompiledX64Block {
 		const startLo32 = Number(BigInt.asUintN(32, startRip));
 		const startHi32 = Number(BigInt.asUintN(32, startRip >> 32n));
 		const physPageNum = Number(physPage);
 		const physStartNum = Number(physStart);
 		let tableIdx = 0;
-		if (this.funcTable !== null) {
+		if (allocateTableSlot && this.funcTable !== null) {
 			const recycled = this.freeTableSlots.pop();
 			if (recycled !== undefined) {
 				tableIdx = recycled;
 			} else if (this.nextTableIdx < FUNC_TABLE_MAX) {
 				if (this.nextTableIdx >= this.funcTable.length) {
-					const growBy = Math.min(4096, FUNC_TABLE_MAX - this.funcTable.length);
+					const growBy = Math.min(256, FUNC_TABLE_MAX - this.funcTable.length);
 					if (growBy > 0) this.funcTable.grow(growBy);
 				}
 				if (this.nextTableIdx < this.funcTable.length) {
@@ -5451,7 +5463,7 @@ export class X64WasmJit {
 		visited: Set<number>,
 		outerQueue: bigint[],
 	): number {
-		const useTailCall = this.funcTable !== null;
+		const useTailCall = this.canAllocateTableSlot();
 		const imports = isUser ? this.userImports : this.kernelImports;
 		const smcEpochAtStart = this.coherency.getSmcEpoch();
 		const uncompSet = isUser ? this.uncompilableU : this.uncompilableK;
@@ -5581,7 +5593,7 @@ export class X64WasmJit {
 					);
 				}
 				const key = i === 0 ? rootKey : '';
-				const compiled = this.buildCompiledBlock(key, b.startRip, b.physStart, b.physPage, isUser, fn, b);
+				const compiled = this.buildCompiledBlock(key, b.startRip, b.physStart, b.physPage, isUser, fn, b, null, null, useTailCall);
 				this.installCompiledBlock(compiled, b.paddrNum, b.physPage, b.fastSlot);
 				out[i] = compiled;
 			}
@@ -5645,7 +5657,7 @@ export class X64WasmJit {
 					const inst = new WebAssembly.Instance(mod, imports);
 					const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
 					const key = i === 0 ? rootKey : '';
-					const compiled = this.buildCompiledBlock(key, b.startRip, b.physStart, b.physPage, isUser, fn, b);
+					const compiled = this.buildCompiledBlock(key, b.startRip, b.physStart, b.physPage, isUser, fn, b, null, null, useTailCall);
 					this.installCompiledBlock(compiled, b.paddrNum, b.physPage, b.fastSlot);
 					out.push(compiled);
 				} catch {

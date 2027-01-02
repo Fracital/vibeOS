@@ -18,6 +18,7 @@ export const VBE_DISPI_INDEX_X_OFFSET = 0x08;
 export const VBE_DISPI_INDEX_Y_OFFSET = 0x09;
 export const VBE_DISPI_INDEX_VIDEO_MEMORY_64K = 0x0A;
 export const VBE_DISPI_INDEX_LEGACY_MODE = 0x0B;
+const SVGA_DISABLE_HOLD_FRAMES = 4;
 export const VBE_DISPI_INDEX_CURRENT_VBE_MODE = 0x0C;
 export const VBE_DISPI_INDEX_LFB_LO = 0x0D;
 export const VBE_DISPI_INDEX_LFB_HI = 0x0E;
@@ -261,6 +262,15 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	private xOffset = 0;
 	private yOffset = 0;
 	private currentVbeMode = 0x0003;
+	private hasCommittedMode = false;
+	private disableHoldFrames = 0;
+	private resizeHoldActive = false;
+	private committedXres = 640;
+	private committedYres = 480;
+	private committedBpp = 32;
+	private committedVirtWidth = 640;
+	private committedXOffset = 0;
+	private committedYOffset = 0;
 	onLegacyVgaMode?: (mode: number) => void;
 
 	private readonly palette: Uint8Array;
@@ -444,6 +454,157 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 
 	isEnabled(): boolean {
 		return (this.enableFlags & VBE_DISPI_ENABLED) !== 0;
+	}
+
+	isActiveForRender(): boolean {
+		return this.isEnabled() || (this.hasCommittedMode && (this.disableHoldFrames > 0 || this.resizeHoldActive));
+	}
+
+	tickModeSwitchHold(): void {
+		if (!this.isEnabled() && !this.resizeHoldActive && this.disableHoldFrames > 0) {
+			this.disableHoldFrames--;
+		}
+	}
+
+	setResizeHold(active: boolean): void {
+		this.resizeHoldActive = active;
+		if (active && this.hasCommittedMode && !this.isEnabled()) {
+			this.disableHoldFrames = Math.max(this.disableHoldFrames, SVGA_DISABLE_HOLD_FRAMES);
+		}
+	}
+
+	isResizeHoldActive(): boolean {
+		return this.resizeHoldActive && this.hasCommittedMode;
+	}
+
+	clearModeSwitchHold(): void {
+		this.disableHoldFrames = 0;
+		this.resizeHoldActive = false;
+		this.hasCommittedMode = false;
+	}
+
+	private commitGeometry(): void {
+		this.committedXres = this.xres;
+		this.committedYres = this.yres;
+		this.committedBpp = this.bpp;
+		this.committedVirtWidth = this.virtWidth;
+		this.committedXOffset = this.xOffset;
+		this.committedYOffset = this.yOffset;
+		this.hasCommittedMode = true;
+		this.disableHoldFrames = 0;
+	}
+
+	private activeGeometry(): {
+		width: number;
+		height: number;
+		bpp: number;
+		virtWidth: number;
+		xOffset: number;
+		yOffset: number;
+	} {
+		if (this.hasCommittedMode) {
+			return {
+				width: this.committedXres,
+				height: this.committedYres,
+				bpp: this.committedBpp,
+				virtWidth: this.committedVirtWidth,
+				xOffset: this.committedXOffset,
+				yOffset: this.committedYOffset,
+			};
+		}
+		return {
+			width: this.xres,
+			height: this.yres,
+			bpp: this.bpp,
+			virtWidth: this.virtWidth,
+			xOffset: this.xOffset,
+			yOffset: this.yOffset,
+		};
+	}
+
+	getActiveMode(): {
+		enabled: boolean;
+		lfbEnabled: boolean;
+		width: number;
+		height: number;
+		bpp: number;
+		virtWidth: number;
+		virtHeight: number;
+		xOffset: number;
+		yOffset: number;
+		bank: number;
+	} {
+		const g = this.activeGeometry();
+		return {
+			enabled: this.isActiveForRender(),
+			lfbEnabled: this.isLfbEnabled(),
+			width: g.width,
+			height: g.height,
+			bpp: g.bpp,
+			virtWidth: g.virtWidth,
+			virtHeight: this.virtHeight,
+			xOffset: g.xOffset,
+			yOffset: g.yOffset,
+			bank: this.bank,
+		};
+	}
+
+	private restrideCommittedVramForResize(): boolean {
+		if (
+			!this.resizeHoldActive ||
+			!this.hasCommittedMode ||
+			this.committedBpp !== this.bpp ||
+			(this.bpp !== 15 && this.bpp !== 16 && this.bpp !== 24 && this.bpp !== 32) ||
+			this.committedXOffset !== 0 ||
+			this.committedYOffset !== 0
+		) {
+			return false;
+		}
+		const bppBytes = this.bytesPerPixel();
+		if (bppBytes === 0) return false;
+		const oldW = this.committedXres;
+		const oldH = this.committedYres;
+		const oldVirtW = Math.max(this.committedVirtWidth, oldW);
+		const newW = this.xres;
+		const newH = this.yres;
+		const newVirtW = Math.max(this.virtWidth, newW);
+		if (oldW <= 0 || oldH <= 0 || newW <= 0 || newH <= 0) return false;
+		const oldStride = oldVirtW * bppBytes;
+		const newStride = newVirtW * bppBytes;
+		const oldEnd = oldStride * oldH;
+		const newEnd = newStride * newH;
+		if (oldEnd > this.vramSize || newEnd > this.vramSize) return false;
+		const copyH = Math.min(oldH, newH);
+		const copyBytes = Math.min(oldW, newW) * bppBytes;
+		if (newStride >= oldStride) {
+			// Growing (or same) stride: reverse row order prevents overwriting unread rows.
+			for (let y = copyH - 1; y >= 0; y--) {
+				const src = y * oldStride;
+				const dst = y * newStride;
+				if (src !== dst) {
+					this.vram.copyWithin(dst, src, src + copyBytes);
+				}
+				if (copyBytes < newStride) {
+					this.vram.fill(0, dst + copyBytes, dst + newStride);
+				}
+			}
+		} else {
+			// Shrinking stride: forward row order guarantees dst + newStride <= (y + 1) * oldStride.
+			for (let y = 0; y < copyH; y++) {
+				const src = y * oldStride;
+				const dst = y * newStride;
+				if (src !== dst) {
+					this.vram.copyWithin(dst, src, src + copyBytes);
+				}
+				if (copyBytes < newStride) {
+					this.vram.fill(0, dst + copyBytes, dst + newStride);
+				}
+			}
+		}
+		if (copyH < newH) {
+			this.vram.fill(0, copyH * newStride, newEnd);
+		}
+		return true;
 	}
 
 	isLfbEnabled(): boolean {
@@ -742,19 +903,35 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				const wasEnabled = this.isEnabled();
 				this.enableFlags = v;
 				if (!wasEnabled && (v & VBE_DISPI_ENABLED) !== 0) {
-					this.virtWidth = Math.max(this.xres, this.virtWidth);
+					const virtW = Math.max(this.xres, this.virtWidth);
+					const sameCommitted =
+						this.hasCommittedMode &&
+						this.committedXres === this.xres &&
+						this.committedYres === this.yres &&
+						this.committedBpp === this.bpp &&
+						this.committedVirtWidth === virtW;
+					this.virtWidth = virtW;
 					this.xOffset = 0;
 					this.yOffset = 0;
 					this.bank = 0;
 					this.recomputeVirtHeight();
-					if ((v & VBE_DISPI_NOCLEARMEM) === 0) {
-						const visibleBytes = Math.min(
-							this.vramSize,
-							this.virtWidth * this.yres * this.bytesPerPixel(),
-						);
-						this.vram.fill(0, 0, visibleBytes);
+					// Under an orchestrated resize hold, preserve VRAM verbatim on same-mode
+					// re-enable and re-stride row-by-row on same-bpp geometry changes so XP never
+					// flashes 95-100% black or shows diagonal stride shear while repainting.
+					if ((v & VBE_DISPI_NOCLEARMEM) === 0 && !(this.resizeHoldActive && sameCommitted)) {
+						const restrided = this.restrideCommittedVramForResize();
+						if (!restrided) {
+							const visibleBytes = Math.min(
+								this.vramSize,
+								this.virtWidth * this.yres * this.bytesPerPixel(),
+							);
+							this.vram.fill(0, 0, visibleBytes);
+						}
 					}
+					this.commitGeometry();
 					this.markFullDirty();
+				} else if (wasEnabled && (v & VBE_DISPI_ENABLED) === 0) {
+					this.disableHoldFrames = SVGA_DISABLE_HOLD_FRAMES;
 				}
 				break;
 			}
@@ -767,6 +944,9 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				const maxVirtW = Math.min(0xFFFF, Math.floor(this.vramSize / Math.max(1, this.bytesPerPixel())));
 				this.virtWidth = Math.max(this.xres, Math.min(maxVirtW, v));
 				this.recomputeVirtHeight();
+				if (this.isEnabled()) {
+					this.committedVirtWidth = this.virtWidth;
+				}
 				this.markFullDirty();
 				break;
 			}
@@ -778,13 +958,29 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				break;
 			case VBE_DISPI_INDEX_X_OFFSET:
 				this.xOffset = v;
+				if (this.isEnabled()) {
+					this.committedXOffset = this.xOffset;
+				}
 				this.markFullDirty();
 				break;
 			case VBE_DISPI_INDEX_Y_OFFSET:
 				this.yOffset = v;
+				if (this.isEnabled()) {
+					this.committedYOffset = this.yOffset;
+				}
 				this.markFullDirty();
 				break;
 			case VBE_DISPI_INDEX_LEGACY_MODE:
+				this.enableFlags &= ~VBE_DISPI_ENABLED;
+				if (!this.isResizeHoldActive()) {
+					this.disableHoldFrames = 0;
+					this.hasCommittedMode = false;
+				} else {
+					this.disableHoldFrames = Math.max(this.disableHoldFrames, SVGA_DISABLE_HOLD_FRAMES);
+				}
+				this.bank = 0;
+				this.xOffset = 0;
+				this.yOffset = 0;
 				this.onLegacyVgaMode?.(v & 0xFF);
 				break;
 			case VBE_DISPI_INDEX_CURRENT_VBE_MODE:
@@ -912,8 +1108,9 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	// Convert LFB VRAM (8/15/16/24/32 bpp) to RGBA Uint8ClampedArray using packed Uint32Array writes.
 	// Optional yStart/yEnd restrict conversion to a dirty scanline band [yStart, yEnd).
 	renderRgba(target?: Uint8ClampedArray | Uint8Array, yStart?: number, yEnd?: number): SvgaFrame {
-		const width = this.xres;
-		const height = this.yres;
+		const geom = this.activeGeometry();
+		const width = geom.width;
+		const height = geom.height;
 		const startY = yStart !== undefined ? Math.max(0, Math.min(height, yStart | 0)) : 0;
 		const endY = yEnd !== undefined ? Math.max(startY, Math.min(height, yEnd | 0)) : height;
 		const pixelCount = width * height;
@@ -948,10 +1145,11 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 			out32 = this.rgba32!;
 		}
 
-		const bpp = this.bpp;
-		const bytesPerPx = this.bytesPerPixel();
-		const stride = Math.max(width, this.virtWidth) * bytesPerPx;
-		const xOffBytes = this.xOffset * bytesPerPx;
+		const bpp = geom.bpp;
+		const bytesPerPx = bpp === 15 || bpp === 16 ? 2 : bpp === 24 ? 3 : bpp === 32 ? 4 : 1;
+		const stride = Math.max(width, geom.virtWidth) * bytesPerPx;
+		const xOffBytes = geom.xOffset * bytesPerPx;
+		const yOffset = geom.yOffset;
 		const vram = this.vram;
 		const vramSize = this.vramSize;
 		const wasm = getDriverWasm();
@@ -964,7 +1162,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				const stride32 = stride >>> 2;
 				const xOff32 = xOffBytes >>> 2;
 				const vramLen32 = vram32.length;
-				const bandSrc32 = (startY + this.yOffset) * stride32 + xOff32;
+				const bandSrc32 = (startY + yOffset) * stride32 + xOff32;
 				if (
 					wasm !== null &&
 					bandPixels > 0 &&
@@ -976,7 +1174,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 					wasm.blitSvga32Span(vram32, bandSrc32, out32, startY * width, bandPixels);
 				} else {
 					for (let y = startY; y < endY; y++) {
-						const rowSrc32 = (y + this.yOffset) * stride32 + xOff32;
+						const rowSrc32 = (y + yOffset) * stride32 + xOff32;
 						let dst = y * width;
 						if (rowSrc32 >= 0 && rowSrc32 + width <= vramLen32) {
 							if (wasm !== null) {
@@ -1002,7 +1200,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				}
 			} else {
 				for (let y = startY; y < endY; y++) {
-					const rowSrc = (y + this.yOffset) * stride + xOffBytes;
+					const rowSrc = (y + yOffset) * stride + xOffBytes;
 					let dst = y * width;
 					for (let x = 0; x < width; x++) {
 						const src = rowSrc + x * 4;
@@ -1015,7 +1213,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				}
 			}
 		} else if (bpp === 24) {
-			const bandSrc = (startY + this.yOffset) * stride + xOffBytes;
+			const bandSrc = (startY + yOffset) * stride + xOffBytes;
 			if (
 				wasm !== null &&
 				bandPixels > 0 &&
@@ -1027,7 +1225,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				wasm.blitSvga24Span(vram, bandSrc, out32, startY * width, bandPixels);
 			} else {
 				for (let y = startY; y < endY; y++) {
-					const rowSrc = (y + this.yOffset) * stride + xOffBytes;
+					const rowSrc = (y + yOffset) * stride + xOffBytes;
 					let dst = y * width;
 					if (wasm !== null && rowSrc >= 0 && rowSrc + width * 3 <= vramSize) {
 						wasm.blitSvga24Span(vram, rowSrc, out32, dst, width);
@@ -1044,7 +1242,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				}
 			}
 		} else if (bpp === 16) {
-			const bandSrc = (startY + this.yOffset) * stride + xOffBytes;
+			const bandSrc = (startY + yOffset) * stride + xOffBytes;
 			if (
 				wasm !== null &&
 				bandPixels > 0 &&
@@ -1056,7 +1254,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				wasm.blitSvga16Span(vram, bandSrc, out32, startY * width, bandPixels);
 			} else {
 				for (let y = startY; y < endY; y++) {
-					const rowSrc = (y + this.yOffset) * stride + xOffBytes;
+					const rowSrc = (y + yOffset) * stride + xOffBytes;
 					let dst = y * width;
 					if (wasm !== null && rowSrc >= 0 && rowSrc + width * 2 <= vramSize) {
 						wasm.blitSvga16Span(vram, rowSrc, out32, dst, width);
@@ -1081,7 +1279,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 			}
 		} else if (bpp === 15) {
 			for (let y = startY; y < endY; y++) {
-				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
+				const rowSrc = (y + yOffset) * stride + xOffBytes;
 				let dst = y * width;
 				for (let x = 0; x < width; x++) {
 					const src = rowSrc + x * 2;
@@ -1102,7 +1300,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		} else {
 			// 8 bpp paletted
 			const pal32 = this.palette32;
-			const bandSrc = (startY + this.yOffset) * stride + xOffBytes;
+			const bandSrc = (startY + yOffset) * stride + xOffBytes;
 			if (
 				wasm !== null &&
 				bandPixels > 0 &&
@@ -1114,7 +1312,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				wasm.blitPal8Span(vram, bandSrc, pal32, out32, startY * width, bandPixels);
 			} else {
 				for (let y = startY; y < endY; y++) {
-					const rowSrc = (y + this.yOffset) * stride + xOffBytes;
+					const rowSrc = (y + yOffset) * stride + xOffBytes;
 					let dst = y * width;
 					if (wasm !== null && rowSrc >= 0 && rowSrc + width <= vramSize) {
 						wasm.blitPal8Span(vram, rowSrc, pal32, out32, dst, width);
@@ -1237,6 +1435,13 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 			this.hwCursorY = Math.trunc(cur.y);
 		} else {
 			this.setHardwareCursor(false);
+		}
+		this.resizeHoldActive = false;
+		if (this.isEnabled()) {
+			this.commitGeometry();
+		} else {
+			this.disableHoldFrames = 0;
+			this.hasCommittedMode = false;
 		}
 		this.rebuildPalette32();
 		this.markFullDirty();

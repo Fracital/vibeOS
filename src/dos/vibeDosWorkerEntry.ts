@@ -2169,7 +2169,7 @@ export class VibeDosDedicatedWorker {
 	// Matches rust/crates/vibe-box/src/engine.rs maybe_nudge_erase_baked_cursor().
 	private maybeNudgeEraseBakedCursor(machine: VibeDosMachine): void {
 		if (!this.needsCursorEraseNudge || !this.hostDomCursorActive) return;
-		if (!machine.svga.isEnabled() && machine.vga.isTextMode()) return;
+		if (!machine.svga.isActiveForRender() && machine.vga.isTextMode()) return;
 		const screen = machine.getScreenSize();
 		if (screen.width <= 0 || screen.height <= 0) return;
 		this.needsCursorEraseNudge = false;
@@ -2307,7 +2307,7 @@ export class VibeDosDedicatedWorker {
 		if (this.splashHoldKind !== null) return;
 		if (!supportsLegacyWindowScan(this.lastHdaRemote?.url, this.lastSplashKind)) return;
 		if (machine.cpu.isLongMode64() || (machine.cpu.mmu.cr0 & 1) === 0) return;
-		if (!machine.svga.isEnabled() && machine.vga.isTextMode()) return;
+		if (!machine.svga.isActiveForRender() && machine.vga.isTextMode()) return;
 		const now = performance.now();
 		if (now - this.guestWindowsAtMs < watch.intervalMs) return;
 		this.guestWindowsAtMs = now;
@@ -2335,7 +2335,7 @@ export class VibeDosDedicatedWorker {
 			this.sandboXpMouseActive = true;
 		}
 		const screen = machine.getScreenSize();
-		const isGraphical = machine.svga.isEnabled() || !machine.vga.isTextMode();
+		const isGraphical = machine.svga.isActiveForRender() || !machine.vga.isTextMode();
 		const isModernCursorGuest = is64 || modernCursorSetFromDiskUrl(this.lastHdaRemote?.url) !== null;
 		const kernelMouseActive = isModernCursorGuest || !isGraphical
 			? false
@@ -2713,7 +2713,7 @@ export class VibeDosDedicatedWorker {
 		// While booting in text mode or low-res VGA splash (before SVGA desktop),
 		// run larger CPU slices, skip 60fps text/splash blits, and fast-forward HLT waits
 		// because the host renders the 1:1 GPU-composited OS boot splash overlay.
-		const inSvga = machine.svga.isEnabled();
+		const inSvga = machine.svga.isActiveForRender();
 		if (inSvga) return false;
 		const isText = machine.vga.isTextMode();
 		if (isText && this.instructionCount < 2_000_000_000) return true;
@@ -2816,7 +2816,7 @@ export class VibeDosDedicatedWorker {
 				}
 			} else {
 				const rendered = machine.renderDirtyFrame(undefined, true);
-				const graphical = machine.svga.isEnabled() || !machine.vga.isTextMode();
+				const graphical = machine.svga.isActiveForRender() || !machine.vga.isTextMode();
 				const cls = rendered ? classifyBootFrame(rendered.frame, graphical, this.splashHoldKind) : 'blank-or-cursor';
 				if (cls === 'bsod-or-error') {
 					reason = 'error';
@@ -2857,11 +2857,11 @@ export class VibeDosDedicatedWorker {
 
 		const bootTurbo = this.isBootTurboActive();
 		const elapsedSinceFrame = now - this.lastFramePublishMs;
-		const isTextMode = !machine.svga.isEnabled() && machine.vga.isTextMode();
+		const isTextMode = !machine.svga.isActiveForRender() && machine.vga.isTextMode();
 		const textBlinkDue = !bootTurbo && isTextMode && elapsedSinceFrame >= TEXT_BLINK_INTERVAL_MS;
 		const screen = machine.getScreenSize();
-		const currentMode = machine.svga.isEnabled()
-			? 0x100 | (machine.svga.getMode().bpp & 0xff)
+		const currentMode = machine.svga.isActiveForRender()
+			? 0x100 | (machine.svga.getActiveMode().bpp & 0xff)
 			: machine.vga.mode;
 		const modeChanged =
 			screen.width !== this.lastPublishedWidth ||

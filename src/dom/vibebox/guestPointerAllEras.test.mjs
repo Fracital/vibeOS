@@ -21,7 +21,7 @@ registerHooks({
 });
 
 const { RustGuestPointer } = await import('./vibeRustGuestPointer.ts');
-const { isWin16CursorShapeBlanked } = await import('./core/guestCursorState.ts');
+const { isWin16CursorShapeBlanked, planWin16SetCursorTrampoline, Win16GuestCursorState } = await import('./core/guestCursorState.ts');
 
 function writeU16(ram, off, val) {
 	ram[off] = val & 0xff;
@@ -530,4 +530,218 @@ test('Windows 2000 shifted gptCursorAsync (0x038cd9e8) is detected O(1) and spli
 	assert.equal(state.gdiEntryPa(ram, 0, hArrow), page1Pa + 0x13 * 16);
 	const bm = state.bitmapOf(ram, 0, hArrow);
 	assert.deepEqual(bm, { scan0: bitsVa, delta: 4, width: 32, height: 64 });
+});
+
+test('planWin16SetCursorTrampoline builds TRAMP_NULL_ARGS trampoline, adopts prebaked, and rejects unsafe layouts', () => {
+	const ram = new Uint8Array(0x10000);
+	const segBase = 0x2000;
+	const segLimit = 0x2dbf;
+	const neSegLen = 0x2da2;
+	const setOff = 0x1988;
+	const moveOff = 0x1a62;
+	const checkOff = 0x1a0f;
+	const setPa = segBase + setOff;
+
+	// Win 3.1 SVGA256.DRV prologue: mov ax, 0x0497; inc bp; push bp; mov bp, sp
+	ram.set([0xb8, 0x97, 0x04, 0x45, 0x55, 0x8b, 0xec], setPa);
+	const endInstrPa = segBase + 0x2d9e;
+	ram.set([0xca, 0x06, 0x00], endInstrPa);
+
+	const makeEa = (off, limit = segLimit) => ({
+		seg: 0x0457,
+		off,
+		pa: segBase + off,
+		segBase,
+		segLimit: limit,
+		neSegLen,
+	});
+	const cpu = { ldtr: { base: 0 }, mmu: { cr0: 0x11, cr3: 0, cr4: 0 } };
+	const setEa = makeEa(setOff);
+	const moveEa = makeEa(moveOff);
+	const checkEa = makeEa(checkOff);
+
+	const plan = planWin16SetCursorTrampoline(ram, cpu, setEa, moveEa, checkEa);
+	assert.ok(plan, 'should build trampoline in 30-byte CS trailing slack');
+	assert.deepEqual(Array.from(plan.setOrig), [0xb8, 0x97, 0x04, 0x45, 0x55, 0x8b, 0xec]);
+	assert.equal(plan.trampolinePa, segBase + neSegLen);
+	assert.equal(plan.trampolineBytes.length, 21);
+	assert.deepEqual(Array.from(plan.setJmp.subarray(0, 3)), [0xb8, 0x97, 0x04]);
+	assert.equal(plan.setJmp[3], 0xe9);
+	assert.equal(plan.setJmp[6], 0x90);
+	const relFwd = new DataView(plan.setJmp.buffer, plan.setJmp.byteOffset).getInt16(4, true);
+	assert.equal(setOff + 6 + relFwd, neSegLen);
+	assert.deepEqual(
+		Array.from(plan.trampolineBytes.subarray(0, 14)),
+		[0x55, 0x89, 0xe5, 0x50, 0x31, 0xc0, 0x89, 0x46, 0x06, 0x89, 0x46, 0x08, 0x58, 0x5d]
+	);
+	assert.deepEqual(Array.from(plan.trampolineBytes.subarray(14, 18)), [0x45, 0x55, 0x8b, 0xec]);
+	assert.equal(plan.trampolineBytes[18], 0xe9);
+	const relBack = new DataView(plan.trampolineBytes.buffer, plan.trampolineBytes.byteOffset).getInt16(19, true);
+	assert.equal(neSegLen + 21 + relBack, setOff + 7);
+	assert.ok(endInstrPa + 3 < plan.trampolinePa);
+
+	// Adopt an already-installed TRAMP_NULL_ARGS trampoline (snapshot resume).
+	ram.set(plan.trampolineBytes, plan.trampolinePa);
+	ram.set(plan.setJmp, setPa);
+	const adopted = planWin16SetCursorTrampoline(ram, cpu, setEa, moveEa, checkEa);
+	assert.ok(adopted, 'should adopt prebaked trampoline');
+	assert.deepEqual(Array.from(adopted.setOrig), Array.from(plan.setOrig));
+	assert.deepEqual(Array.from(adopted.setJmp), Array.from(plan.setJmp));
+	assert.deepEqual(Array.from(adopted.trampolineBytes), Array.from(plan.trampolineBytes));
+	ram.fill(0, plan.trampolinePa, plan.trampolinePa + plan.trampolineBytes.length);
+	ram.set(plan.setOrig, setPa);
+
+	// Reject insufficient slack.
+	assert.equal(planWin16SetCursorTrampoline(ram, cpu, makeEa(setOff, neSegLen - 1), moveEa, checkEa), null);
+
+	// Reject dirty slack containing non-zero/non-NOP bytes.
+	ram[segBase + neSegLen + 5] = 0xcc;
+	assert.equal(planWin16SetCursorTrampoline(ram, cpu, setEa, moveEa, checkEa), null);
+	ram[segBase + neSegLen + 5] = 0x00;
+
+	// Reject relative jump at SetCursor entry.
+	ram.set([0xe9, 0x20, 0x00], setPa);
+	assert.equal(planWin16SetCursorTrampoline(ram, cpu, setEa, moveEa, checkEa), null);
+	ram.set([0xb8, 0x97, 0x04], setPa);
+
+	// Reject export overlapping slack.
+	assert.equal(planWin16SetCursorTrampoline(ram, cpu, setEa, makeEa(neSegLen + 4), checkEa), null);
+});
+
+test('Win16GuestCursorState syncDisplayDrv applies SetCursor TRAMP_NULL_ARGS trampoline, re-patches drift, restores cleanly, and falls back to JZ->JMP', () => {
+	function buildProtectedDisplayRam(neSegLen, segLimit, setOrig, moveOrig, checkOrig) {
+		const ram = new Uint8Array(0x20000);
+		const ldtrBase = 0x8000;
+		const csSel = 0x000d; // LDT slot 1
+		const csBase = 0x10000;
+		const desc = ldtrBase + ((csSel | 1) & ~7);
+		writeU16(ram, desc, segLimit);
+		writeU16(ram, desc + 2, csBase & 0xffff);
+		ram[desc + 4] = (csBase >>> 16) & 0xff;
+		ram[desc + 5] = 0xfb; // present, code, DPL3
+		ram[desc + 6] = 0x00; // byte granularity, 16-bit
+		ram[desc + 7] = (csBase >>> 24) & 0xff;
+
+		const ne = 0x2000;
+		const entOff = 0x40;
+		const segOff = 0x60;
+		const resNameOff = 0x80;
+		ram[ne] = 0x4e; // 'N'
+		ram[ne + 1] = 0x45; // 'E'
+		writeU16(ram, ne + 0x04, entOff);
+		writeU16(ram, ne + 0x1c, 1);
+		writeU16(ram, ne + 0x22, segOff);
+		writeU16(ram, ne + 0x26, resNameOff);
+		const modName = [0x07, 0x44, 0x49, 0x53, 0x50, 0x4c, 0x41, 0x59]; // "\x07DISPLAY"
+		ram.set(modName, ne + resNameOff);
+
+		const segEnt = ne + segOff;
+		writeU16(ram, segEnt + 2, neSegLen);
+		writeU16(ram, segEnt + 6, neSegLen);
+		writeU16(ram, segEnt + 8, csSel);
+
+		const setOff = 0x20;
+		const moveOff = 0x60;
+		const checkOff = 0x90;
+		const head = ne + entOff;
+		writeU16(ram, head + 4, entOff + 6);
+		const b = head + 6;
+		writeU16(ram, b, 101);
+		writeU16(ram, b + 2, 104);
+		writeU16(ram, b + 4, 0);
+		for (const [i, off] of [setOff, moveOff, checkOff].entries()) {
+			const e = b + 6 + i * 5;
+			ram[e + 2] = 1;
+			writeU16(ram, e + 3, off);
+		}
+
+		const setPa = csBase + setOff;
+		const movePa = csBase + moveOff;
+		const checkPa = csBase + checkOff;
+		const trampPa = csBase + neSegLen;
+		ram.set(setOrig, setPa);
+		ram.set(moveOrig, movePa);
+		ram[checkPa] = checkOrig;
+
+		return { ram, ldtrBase, setPa, movePa, checkPa, trampPa };
+	}
+
+	// 1. Trampoline apply, drift recovery, and Pointer Lock restore.
+	{
+		const setOrig = new Uint8Array([0xb8, 0x97, 0x04, 0x45, 0x55, 0x8b, 0xec]);
+		const moveOrig = new Uint8Array(15).fill(0x11);
+		const checkOrig = 0x55;
+		const { ram, ldtrBase, setPa, movePa, checkPa, trampPa } = buildProtectedDisplayRam(
+			0x200,
+			0x21f,
+			setOrig,
+			moveOrig,
+			checkOrig
+		);
+		let invalidations = 0;
+		const cpu = {
+			ldtr: { base: ldtrBase },
+			mmu: { cr0: 0x11, cr3: 0, cr4: 0 },
+			invalidateCodeCache: () => { invalidations++; },
+		};
+		const state = new Win16GuestCursorState();
+
+		// read() calls syncDisplayDrv(ram, cpu, ptCursorPa, true) even when no CURSORSHAPE is found yet.
+		state.read(ram, cpu, 0, true, false);
+		assert.equal(state.isDisplayPatched(), true);
+		assert.equal(state.isSetCursorTrampolineLocked(), true);
+		assert.equal(ram[checkPa], 0xcb);
+		assert.deepEqual(Array.from(ram.subarray(setPa, setPa + 3)), [0xb8, 0x97, 0x04]);
+		assert.equal(ram[setPa + 3], 0xe9);
+		assert.equal(ram[setPa + 6], 0x90);
+		assert.deepEqual(Array.from(ram.subarray(trampPa + 14, trampPa + 18)), Array.from(setOrig.subarray(3, 7)));
+		assert.ok(invalidations >= 1);
+
+		// Simulate driver drift: revert SetCursor and zero trampoline, verify next sync re-patches.
+		ram.set(setOrig, setPa);
+		ram.fill(0x00, trampPa, trampPa + 21);
+		const prevInv = invalidations;
+		state.read(ram, cpu, 0, true, false);
+		assert.equal(state.isSetCursorTrampolineLocked(), true);
+		assert.deepEqual(Array.from(ram.subarray(setPa, setPa + 3)), [0xb8, 0x97, 0x04]);
+		assert.equal(ram[setPa + 3], 0xe9);
+		assert.deepEqual(Array.from(ram.subarray(trampPa + 14, trampPa + 18)), Array.from(setOrig.subarray(3, 7)));
+		assert.ok(invalidations > prevInv);
+
+		// Restore puts back original bytes for all three entries and zeros trampoline.
+		assert.equal(state.restoreWin16Cursors(ram, cpu), 1);
+		assert.equal(state.isDisplayPatched(), false);
+		assert.equal(state.isSetCursorTrampolineLocked(), false);
+		assert.deepEqual(Array.from(ram.subarray(setPa, setPa + setOrig.length)), Array.from(setOrig));
+		assert.deepEqual(Array.from(ram.subarray(movePa, movePa + moveOrig.length)), Array.from(moveOrig));
+		assert.equal(ram[checkPa], checkOrig);
+		assert.ok(ram.subarray(trampPa, trampPa + 21).every((b) => b === 0x00));
+	}
+
+	// 2. Zero-slack driver fallback: inline JZ (0x74) -> JMP SHORT (0xEB) and restore.
+	{
+		const setOrig = new Uint8Array([0xc5, 0x76, 0x06, 0x8c, 0xd8, 0x0b, 0xc6, 0x74, 0x10]);
+		const moveOrig = new Uint8Array(15).fill(0x22);
+		const checkOrig = 0x55;
+		const { ram, ldtrBase, setPa, movePa, checkPa } = buildProtectedDisplayRam(
+			0x200,
+			0x1ff, // zero slack
+			setOrig,
+			moveOrig,
+			checkOrig
+		);
+		const cpu = { ldtr: { base: ldtrBase }, mmu: { cr0: 0x11, cr3: 0, cr4: 0 } };
+		const state = new Win16GuestCursorState();
+
+		state.read(ram, cpu, 0, true, false);
+		assert.equal(state.isDisplayPatched(), true);
+		assert.equal(state.isSetCursorTrampolineLocked(), false);
+		assert.equal(ram[setPa + 7], 0xeb);
+		assert.equal(ram[checkPa], 0xcb);
+
+		assert.equal(state.restoreWin16Cursors(ram, cpu), 1);
+		assert.equal(ram[setPa + 7], 0x74);
+		assert.deepEqual(Array.from(ram.subarray(movePa, movePa + moveOrig.length)), Array.from(moveOrig));
+		assert.equal(ram[checkPa], checkOrig);
+	}
 });

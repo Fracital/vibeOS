@@ -264,3 +264,159 @@ test('NT 4.0 applyDynamicModePatches skips active DEVMODEW mutated to curSvga', 
 	assert.equal(r32(ram, dmAddrs[1] + 172), 1280);
 	assert.equal(r32(ram, dmAddrs[1] + 176), 720);
 });
+
+test('BochsSvga winxp resize sequence holds across LEGACY_MODE/disable and restrides without blackout or shear', () => {
+	const svga = new BochsSvga();
+	const writeDispi = (idx, val) => {
+		svga.out16(0x01CE, idx);
+		svga.out16(0x01CF, val);
+	};
+	const writePx = (w, x, y, b, g, r) => {
+		const off = 4 * (y * w + x);
+		svga.vram[off] = b;
+		svga.vram[off + 1] = g;
+		svga.vram[off + 2] = r;
+		svga.vram[off + 3] = 0;
+	};
+	const readRgba = (frame, x, y) => {
+		const off = 4 * (y * frame.width + x);
+		return [frame.rgba[off], frame.rgba[off + 1], frame.rgba[off + 2], frame.rgba[off + 3]];
+	};
+
+	// Seed 800x600x32 with XP desktop blue (0x00, 0x4E, 0x98) and two corner/interior markers.
+	writeDispi(4, 0);
+	writeDispi(1, 800);
+	writeDispi(2, 600);
+	writeDispi(3, 32);
+	writeDispi(4, 0x41);
+	for (let y = 0; y < 600; y++) {
+		for (let x = 0; x < 800; x++) {
+			writePx(800, x, y, 0x98, 0x4E, 0x00);
+		}
+	}
+	writePx(800, 100, 200, 0xCC, 0x77, 0x55);
+	writePx(800, 799, 599, 0x11, 0xAA, 0x33);
+
+	let legacyModes = [];
+	svga.onLegacyVgaMode = (m) => legacyModes.push(m);
+
+	// Under resize hold, DISPI disable + LEGACY_MODE(0x03) must keep committed 800x600 active
+	// across more than SVGA_DISABLE_HOLD_FRAMES ticks (never dropping to 720x400 text mode).
+	svga.setResizeHold(true);
+	writeDispi(0x0B, 0x03);
+	assert.deepEqual(legacyModes, [0x03]);
+	assert.equal(svga.isResizeHoldActive(), true);
+	assert.equal(svga.isActiveForRender(), true);
+	for (let i = 0; i < 10; i++) svga.tickModeSwitchHold();
+	assert.equal(svga.isActiveForRender(), true);
+	assert.equal(svga.getActiveMode().width, 800);
+	assert.equal(svga.getActiveMode().height, 600);
+
+	// 800x600 -> 816x612 (autoresize #1): old desktop preserved, right margin black, zero shear.
+	writeDispi(1, 816);
+	writeDispi(2, 612);
+	writeDispi(3, 32);
+	writeDispi(4, 0x41);
+	let frame = svga.renderRgba();
+	assert.equal(frame.width, 816);
+	assert.equal(frame.height, 612);
+	assert.deepEqual(readRgba(frame, 100, 200), [0x55, 0x77, 0xCC, 0xFF]);
+	assert.deepEqual(readRgba(frame, 799, 599), [0x33, 0xAA, 0x11, 0xFF]);
+	assert.deepEqual(readRgba(frame, 400, 300), [0x00, 0x4E, 0x98, 0xFF]);
+	assert.deepEqual(readRgba(frame, 805, 300), [0x00, 0x00, 0x00, 0xFF]);
+	// Old sheared index (200 * 800 + 100) in the 816 stride must remain blue background (not marker).
+	const shearedX = (200 * 800 + 100) % 816;
+	const shearedY = Math.floor((200 * 800 + 100) / 816);
+	assert.notDeepEqual(readRgba(frame, shearedX, shearedY), [0x55, 0x77, 0xCC, 0xFF]);
+
+	// 816x612 -> 1280x646 (maximize) after LEGACY_MODE(0x03).
+	writeDispi(0x0B, 0x03);
+	assert.equal(svga.isActiveForRender(), true);
+	writeDispi(1, 1280);
+	writeDispi(2, 646);
+	writeDispi(3, 32);
+	writeDispi(4, 0x41);
+	frame = svga.renderRgba();
+	assert.equal(frame.width, 1280);
+	assert.equal(frame.height, 646);
+	assert.deepEqual(readRgba(frame, 100, 200), [0x55, 0x77, 0xCC, 0xFF]);
+	assert.deepEqual(readRgba(frame, 799, 599), [0x33, 0xAA, 0x11, 0xFF]);
+	assert.deepEqual(readRgba(frame, 400, 300), [0x00, 0x4E, 0x98, 0xFF]);
+
+	// 1280x646 -> 800x600 (restore).
+	writeDispi(4, 0);
+	writeDispi(1, 800);
+	writeDispi(2, 600);
+	writeDispi(3, 32);
+	writeDispi(4, 0x41);
+	frame = svga.renderRgba();
+	assert.equal(frame.width, 800);
+	assert.equal(frame.height, 600);
+	assert.deepEqual(readRgba(frame, 100, 200), [0x55, 0x77, 0xCC, 0xFF]);
+	assert.deepEqual(readRgba(frame, 799, 599), [0x33, 0xAA, 0x11, 0xFF]);
+
+	// BPP change under resize hold must still clear VRAM.
+	writeDispi(4, 0);
+	writeDispi(3, 16);
+	writeDispi(4, 0x41);
+	frame = svga.renderRgba();
+	assert.deepEqual(readRgba(frame, 100, 200), [0x00, 0x00, 0x00, 0xFF]);
+
+	// importState must clear stale resizeHoldActive.
+	const snap = svga.exportState();
+	svga.importState(snap);
+	assert.equal(svga.isResizeHoldActive(), false);
+
+	// Outside resize hold, LEGACY_MODE(0x03) drops committed mode immediately.
+	writeDispi(0x0B, 0x03);
+	assert.equal(svga.isActiveForRender(), false);
+
+	// Outside resize hold, geometry change without NOCLEARMEM clears VRAM.
+	writeDispi(1, 800);
+	writeDispi(2, 600);
+	writeDispi(3, 32);
+	writeDispi(4, 0x41);
+	writePx(800, 100, 200, 0xCC, 0x77, 0x55);
+	writeDispi(4, 0);
+	writeDispi(1, 640);
+	writeDispi(2, 480);
+	writeDispi(4, 0x41);
+	frame = svga.renderRgba();
+	assert.deepEqual(readRgba(frame, 100, 200), [0x00, 0x00, 0x00, 0xFF]);
+});
+
+test('GuestDisplayResizer releases svga resize hold on reset and timeout', () => {
+	const memory = new DosMemory(4 << 20);
+	const svga = new BochsSvga();
+	svga.attachToMemory(memory);
+	svga.out16(0x01CE, 1); svga.out16(0x01CF, 800);
+	svga.out16(0x01CE, 2); svga.out16(0x01CF, 600);
+	svga.out16(0x01CE, 3); svga.out16(0x01CF, 32);
+	svga.out16(0x01CE, 4); svga.out16(0x01CF, 0x41);
+	const cpu = new Cpu16(memory);
+	cpu.mmu.cr0 = 0x8000_0001;
+	const machine = {
+		cpu,
+		svga,
+		memory,
+		vmmDev: { getGuestFilterMask: () => 0, setDisplayChangeRequest: () => {} },
+		displayResizer: null,
+		displayResizer64: { isActive: () => false, request: () => {} },
+	};
+	const resizer = new GuestDisplayResizer();
+	machine.displayResizer = resizer;
+
+	// Timeout clears hold cleanly even if guest disabled DISPI mid-call.
+	svga.setResizeHold(true);
+	svga.out16(0x01CE, 4); svga.out16(0x01CF, 0);
+	assert.equal(svga.isResizeHoldActive(), true);
+	resizer.inFlight = { shellState: null };
+	resizer.inFlightInstrs = 0;
+	resizer.poll(machine, 10_000_000_000);
+	assert.equal(svga.isResizeHoldActive(), false);
+
+	// reset() also clears hold.
+	svga.setResizeHold(true);
+	resizer.reset(machine);
+	assert.equal(svga.isResizeHoldActive(), false);
+});

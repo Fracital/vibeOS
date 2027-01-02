@@ -1561,6 +1561,7 @@ export class GuestDisplayResizer {
 		if (machine) {
 			this.disarmAllHooks(machine);
 			this.disarmRet(machine);
+			machine.svga.setResizeHold(false);
 		}
 		this.pending = null;
 		this.target = null;
@@ -1575,11 +1576,15 @@ export class GuestDisplayResizer {
 		if (machine.cpu.isLongMode64()) return;
 		const protectedMode = (machine.cpu.mmu.cr0 & 1) !== 0;
 		const paging = (machine.cpu.mmu.cr0 & 0x8000_0000) !== 0;
-		if (!protectedMode || !paging || !machine.svga.isEnabled()) return;
+		if (!protectedMode || !paging || !machine.svga.isActiveForRender()) {
+			if (this.inFlight === null) machine.svga.setResizeHold(false);
+			return;
+		}
 
 		const mode = machine.svga.getMode();
-		if (this.inFlight === null && mode.width === width && mode.height === height) {
+		if (this.inFlight === null && machine.svga.isEnabled() && mode.width === width && mode.height === height) {
 			this.disarmAllHooks(machine);
+			machine.svga.setResizeHold(false);
 			this.pending = null;
 			return;
 		}
@@ -1671,6 +1676,7 @@ export class GuestDisplayResizer {
 			const timeout = this.inFlight.shellState !== null ? SHELL_STEP_TIMEOUT_INSTRS : IN_FLIGHT_TIMEOUT_INSTRS;
 			if (this.inFlightInstrs >= timeout) {
 				this.disarmRet(machine);
+				machine.svga.setResizeHold(false);
 				this.inFlight = null;
 				this.inFlightInstrs = 0;
 			} else {
@@ -1695,18 +1701,21 @@ export class GuestDisplayResizer {
 			const mode = machine.svga.getMode();
 			if (mode.width === req.width && mode.height === req.height) {
 				this.disarmAllHooks(machine);
+				machine.svga.setResizeHold(false);
 				this.pending = null;
 				return;
 			}
 		}
 
-		if (cpu.isLongMode64() || (cpu.mmu.cr0 & 1) === 0 || (cpu.mmu.cr0 & 0x8000_0000) === 0 || !machine.svga.isEnabled()) {
+		if (cpu.isLongMode64() || (cpu.mmu.cr0 & 1) === 0 || (cpu.mmu.cr0 & 0x8000_0000) === 0 || !machine.svga.isActiveForRender()) {
+			machine.svga.setResizeHold(false);
 			this.pending = null;
 			return;
 		}
 
 		if (this.target === null) {
 			if (req.polls > 300) {
+				machine.svga.setResizeHold(false);
 				this.pending = null;
 				return;
 			}
@@ -1854,6 +1863,10 @@ export class GuestDisplayResizer {
 		};
 		this.inFlightInstrs = 0;
 
+		// Hold committed SVGA geometry across transient DISPI disable/re-enable and legacy mode
+		// transitions while ChangeDisplaySettings and ShellRealign execute.
+		machine.svga.setResizeHold(true);
+
 		cpu.esp = callEsp;
 		cpu.eip = target.changeDisplayVa;
 		cpu.invalidateCodeCache();
@@ -1861,6 +1874,7 @@ export class GuestDisplayResizer {
 
 	private finishInFlight(cpu: Cpu16, machine: VibeDosMachine, saved: SavedCall): void {
 		this.disarmRet(machine);
+		machine.svga.setResizeHold(this.pending !== null);
 		this.inFlight = null;
 		this.inFlightInstrs = 0;
 		cpu.eax = saved.eax;
@@ -2236,17 +2250,21 @@ export class GuestDisplayResizer {
 						SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS,
 					]);
 				}
-				case ShellStep.RedrawAllDesktop:
+				case ShellStep.RedrawAllDesktop: {
 					if (shell.redrawWindowVa === 0) {
 						st.step = isXp && st.hwndTray !== 0 ? ShellStep.FindTrayNotify : ShellStep.RedrawTray;
 						continue;
 					}
+					// On XP, flush WM_ERASEBKGND synchronously (RDW_ERASENOW) so SysListView32's
+					// old client rect never lingers as a black rectangle after mode switch.
+					const rdwFlags = isXp ? rdwShell | RDW_ERASENOW : rdwShell;
 					return this.dispatchWin32Call(cpu, machine, saved, shell.redrawWindowVa, [
 						0,
 						0,
 						0,
-						rdwShell,
+						rdwFlags,
 					]);
+				}
 				case ShellStep.FindTrayNotify:
 					// Do not post synthetic WM_THEMECHANGED on XP: it causes CTray, ReBarWindow32,
 					// TrayNotifyWnd, and TrayClockWClass to tear down their Luna theme handles and
@@ -2379,6 +2397,7 @@ export class GuestDisplayResizer {
 					curMode.height === saved.prevYres;
 				if (noopUnchanged) {
 					this.finishInFlight(cpu, machine, saved);
+					machine.svga.setResizeHold(false);
 					return;
 				}
 
@@ -2458,6 +2477,7 @@ export class GuestDisplayResizer {
 					if (next) {
 						const mode = machine.svga.isEnabled() ? machine.svga.getMode() : null;
 						if (mode && next[0] === mode.width && next[1] === mode.height) {
+							machine.svga.setResizeHold(false);
 							this.pending = null;
 						} else {
 							req.width = next[0];
@@ -2466,9 +2486,11 @@ export class GuestDisplayResizer {
 							req.includeBpp = req.bpp >= 16;
 						}
 					} else {
+						machine.svga.setResizeHold(false);
 						this.pending = null;
 					}
 				} else if (req.attempts >= MAX_ATTEMPTS) {
+					machine.svga.setResizeHold(false);
 					this.pending = null;
 				}
 				if (this.pending) {

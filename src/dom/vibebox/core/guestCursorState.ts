@@ -1195,10 +1195,13 @@ function findRealModeDisplayCursor(
 	return -1;
 }
 
-interface DisplayEntryAddr {
+export interface DisplayEntryAddr {
 	seg: number;
 	off: number;
 	pa: number;
+	segBase: number;
+	segLimit: number;
+	neSegLen: number;
 }
 
 const enum DisplayPatchStage {
@@ -1212,19 +1215,375 @@ interface Win16DisplayCursorPatch {
 	moveCursor: DisplayEntryAddr;
 	checkCursor: DisplayEntryAddr;
 	setOrig: Uint8Array;
+	setJmp: Uint8Array;
+	trampolinePa: number;
+	trampolineBytes: Uint8Array;
+	// Optional 1-byte inline JZ->JMP patch inside SetCursor (`lds si,[bp+6]; mov ax,ds; or ax,si; jz`)
+	// when DISPLAY.DRV's CS has zero trailing slack (e.g. real-mode Windows 2.03 VGA.DRV).
+	setJzPa: number;
 	moveOrig: Uint8Array;
+	moveStub: Uint8Array;
+	movePrebaked: boolean;
 	checkOrig: number;
+	checkPrebaked: boolean;
 	armX: number;
 	armY: number;
 	stage: DisplayPatchStage;
 }
 
-function win16SelBase(ram: Uint8Array, cpu: Win16CpuLike, sel: number): number {
-	if ((cpu.mmu.cr0 & 1) === 0) return (sel << 4) >>> 0;
-	if ((sel & 4) === 0 || sel === 0 || sel === 0xffff) return -1;
+const MAX_WIN16_DISPLAY_SCAN_FAILURES = 8;
+
+// push bp; mov bp, sp; push ax; xor ax, ax; mov [bp+6], ax; mov [bp+8], ax; pop ax; pop bp
+// Keep push ax / pop ax inside the bp frame so [bp+6] and [bp+8] still point to lpCursorShape.
+const TRAMP_NULL_ARGS = new Uint8Array([
+	0x55,
+	0x89, 0xe5,
+	0x50,
+	0x31, 0xc0,
+	0x89, 0x46, 0x06,
+	0x89, 0x46, 0x08,
+	0x58,
+	0x5d,
+]);
+
+function readI16(ram: Uint8Array, pa: number): number {
+	const u = ram[pa] | (ram[pa + 1] << 8);
+	return u >= 0x8000 ? u - 0x10000 : u;
+}
+
+function bytesEqual(ram: Uint8Array, pa: number, expected: Uint8Array): boolean {
+	if (pa < 0 || pa + expected.length > ram.length) return false;
+	for (let i = 0; i < expected.length; i++) {
+		if (ram[pa + i] !== expected[i]) return false;
+	}
+	return true;
+}
+
+function win16RangesOverlap(aStart: number, aLen: number, bStart: number, bLen: number): boolean {
+	if (aLen < 0 || bLen < 0) return true;
+	const aEnd = aStart + aLen;
+	const bEnd = bStart + bLen;
+	return aStart < bEnd && bStart < aEnd;
+}
+
+function isDisplayPatchIntact(patch: Win16DisplayCursorPatch, ram: Uint8Array): boolean {
+	if (patch.checkCursor.pa < 0 || patch.checkCursor.pa >= ram.length || ram[patch.checkCursor.pa] !== 0xcb) {
+		return false;
+	}
+	if (!bytesEqual(ram, patch.moveCursor.pa, patch.moveStub)) {
+		return false;
+	}
+	if (patch.setJmp.length > 0) {
+		if (!bytesEqual(ram, patch.setCursor.pa, patch.setJmp)) {
+			return false;
+		}
+		if (patch.trampolinePa <= 0 || !bytesEqual(ram, patch.trampolinePa, patch.trampolineBytes)) {
+			return false;
+		}
+	} else if (patch.setJzPa >= 0) {
+		if (patch.setJzPa >= ram.length || ram[patch.setJzPa] !== 0xeb) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function win16SelDesc(
+	ram: Uint8Array,
+	cpu: Win16CpuLike,
+	sel: number
+): { base: number; limit: number } | null {
+	if ((cpu.mmu.cr0 & 1) === 0) return { base: (sel << 4) >>> 0, limit: 0xffff };
+	if ((sel & 4) === 0 || sel === 0 || sel === 0xffff) return null;
 	const desc = linearToPhysical(ram, cpu, ((cpu.ldtr.base >>> 0) + ((sel | 1) & ~7)) >>> 0);
-	if (desc < 0 || desc + 8 > ram.length || (ram[desc + 5] & 0x80) === 0) return -1;
-	return (rd16(ram, desc + 2) | (ram[desc + 4] << 16) | (ram[desc + 7] << 24)) >>> 0;
+	if (desc < 0 || desc + 8 > ram.length || (ram[desc + 5] & 0x80) === 0) return null;
+	const base = (rd16(ram, desc + 2) | (ram[desc + 4] << 16) | (ram[desc + 7] << 24)) >>> 0;
+	const limLo = rd16(ram, desc);
+	const limHi = ram[desc + 6] & 0x0f;
+	const rawLim = (limLo | (limHi << 16)) >>> 0;
+	const limit = (ram[desc + 6] & 0x80) !== 0 ? ((rawLim << 12) | 0xfff) >>> 0 : rawLim;
+	return { base, limit };
+}
+
+function win16ModrmLen(ram: Uint8Array, off: number, end: number): number {
+	if (off >= end) return -1;
+	const modrm = ram[off];
+	const m = modrm >>> 6;
+	const rm = modrm & 7;
+	let len: number;
+	if (m === 0 && rm === 6) len = 3;
+	else if (m === 0 || m === 3) len = 1;
+	else if (m === 1) len = 2;
+	else if (m === 2) len = 3;
+	else return -1;
+	return off + len <= end ? len : -1;
+}
+
+// Decodes complete, position-independent 16-bit prologue instructions starting at ram[start]
+// until at least 3 bytes are covered (enough for JMP rel16). Returns -1 on any relative branch,
+// IP-relative instruction, prefix, or unrecognized opcode.
+function decodeWin16PrologueLen(ram: Uint8Array, start: number, end: number): number {
+	const MIN_LEN = 3;
+	const MAX_LEN = 8;
+	let pos = 0;
+	const avail = end - start;
+	while (pos < MIN_LEN) {
+		if (pos >= avail) return -1;
+		const op = ram[start + pos];
+		let step: number;
+		if (op >= 0xb8 && op <= 0xbf) {
+			step = 3;
+		} else if (op >= 0xb0 && op <= 0xb7) {
+			step = 2;
+		} else if (
+			(op >= 0x40 && op <= 0x5f) ||
+			op === 0x06 ||
+			op === 0x0e ||
+			op === 0x16 ||
+			op === 0x1e ||
+			op === 0x90 ||
+			op === 0x9c ||
+			op === 0xfa ||
+			op === 0xfb ||
+			op === 0xfc
+		) {
+			step = 1;
+		} else if (
+			op === 0x89 ||
+			op === 0x8b ||
+			op === 0x8e ||
+			op === 0x8c ||
+			op === 0x31 ||
+			op === 0x33
+		) {
+			const mlen = win16ModrmLen(ram, start + pos + 1, end);
+			if (mlen < 0) return -1;
+			step = 1 + mlen;
+		} else if (op === 0x83) {
+			const mlen = win16ModrmLen(ram, start + pos + 1, end);
+			if (mlen < 0) return -1;
+			step = 2 + mlen;
+		} else {
+			return -1;
+		}
+		pos += step;
+		if (pos > avail || pos > MAX_LEN) return -1;
+	}
+	return pos;
+}
+
+function win16LinRangeContigPa(
+	ram: Uint8Array,
+	cpu: Win16CpuLike,
+	linStart: number,
+	len: number
+): number {
+	if (len <= 0) return -1;
+	const pa0 = linearToPhysical(ram, cpu, linStart >>> 0);
+	if (pa0 < 0 || pa0 + len > ram.length) return -1;
+	for (let i = 1; i < len; i++) {
+		const pa = linearToPhysical(ram, cpu, (linStart + i) >>> 0);
+		if (pa !== pa0 + i) return -1;
+	}
+	return pa0;
+}
+
+export interface SetCursorTrampolinePlan {
+	setOrig: Uint8Array;
+	setJmp: Uint8Array;
+	trampolinePa: number;
+	trampolineBytes: Uint8Array;
+}
+
+// Builds a JMP rel16 (0xE9) patch at SetCursor targeting a trampoline placed strictly in
+// DISPLAY.DRV's own CS trailing slack (neSegLen..=segLimit).
+export function planWin16SetCursorTrampoline(
+	ram: Uint8Array,
+	cpu: Win16CpuLike,
+	setCursor: DisplayEntryAddr,
+	moveCursor: DisplayEntryAddr,
+	checkCursor: DisplayEntryAddr
+): SetCursorTrampolinePlan | null {
+	if (setCursor.neSegLen === 0 || setCursor.neSegLen >= 0x10000 || setCursor.segLimit >= 0x10000) {
+		return null;
+	}
+	const segEnd = setCursor.segLimit + 1;
+	const trampOff = setCursor.neSegLen;
+	if (trampOff >= segEnd) {
+		return null;
+	}
+	const slackLen = segEnd - trampOff;
+	const trampLin = (setCursor.segBase + trampOff) >>> 0;
+	const trampolinePa = win16LinRangeContigPa(ram, cpu, trampLin, slackLen);
+	if (trampolinePa < 0) return null;
+
+	// Adopt an already-installed TRAMP_NULL_ARGS trampoline baked into a snapshot.
+	if (slackLen >= TRAMP_NULL_ARGS.length + 6 && bytesEqual(ram, trampolinePa, TRAMP_NULL_ARGS)) {
+		const setLin = (setCursor.segBase + setCursor.off) >>> 0;
+		const probePa = win16LinRangeContigPa(ram, cpu, setLin, 6);
+		if (probePa >= 0) {
+			const prefixLen = ram[probePa] === 0xb8 && ram[probePa + 3] === 0xe9 ? 3 : 0;
+			const relFwdWant = trampOff - (setCursor.off + prefixLen + 3);
+			if (
+				ram[probePa + prefixLen] === 0xe9 &&
+				readI16(ram, probePa + prefixLen + 1) === relFwdWant
+			) {
+				for (let dispLen = 3; dispLen <= 11; dispLen++) {
+					const tlen = TRAMP_NULL_ARGS.length + dispLen + 3;
+					if (tlen > slackLen) break;
+					const jmpAt = trampolinePa + TRAMP_NULL_ARGS.length + dispLen;
+					const wantBack = setCursor.off + prefixLen + dispLen - (trampOff + tlen);
+					if (ram[jmpAt] === 0xe9 && readI16(ram, jmpAt + 1) === wantBack) {
+						let tailClean = true;
+						for (let k = trampolinePa + tlen; k < trampolinePa + slackLen; k++) {
+							if (ram[k] !== 0x00 && ram[k] !== 0x90) {
+								tailClean = false;
+								break;
+							}
+						}
+						if (tailClean) {
+							const setOrig = new Uint8Array(prefixLen + dispLen);
+							setOrig.set(ram.subarray(probePa, probePa + prefixLen), 0);
+							setOrig.set(ram.subarray(trampolinePa + TRAMP_NULL_ARGS.length, jmpAt), prefixLen);
+							const setJmp = ram.slice(probePa, probePa + prefixLen + dispLen);
+							const trampolineBytes = ram.slice(trampolinePa, trampolinePa + tlen);
+							return { setOrig, setJmp, trampolinePa, trampolineBytes };
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Decode complete displaced prologue instructions at SetCursor.
+	// Win 3.1 SVGA256.DRV reads the DGROUP selector immediate straight out of SetCursor's
+	// leading `mov ax, 0x0497`, so preserve a leading B8 <imm16> instruction intact.
+	const probeLen = Math.min(11, Math.max(0, segEnd - setCursor.off));
+	const setLin = (setCursor.segBase + setCursor.off) >>> 0;
+	const probePa = win16LinRangeContigPa(ram, cpu, setLin, probeLen);
+	if (probePa < 0) return null;
+
+	let prefixLen = 0;
+	let displacedLen = -1;
+	if (probeLen >= 6 && ram[probePa] === 0xb8) {
+		const tailLen = decodeWin16PrologueLen(ram, probePa + 3, probePa + probeLen);
+		if (tailLen >= 0) {
+			prefixLen = 3;
+			displacedLen = tailLen;
+		} else {
+			displacedLen = decodeWin16PrologueLen(ram, probePa, probePa + probeLen);
+		}
+	} else {
+		displacedLen = decodeWin16PrologueLen(ram, probePa, probePa + probeLen);
+	}
+	if (displacedLen < 0) return null;
+
+	const totalLen = prefixLen + displacedLen;
+	const setOrig = ram.slice(probePa, probePa + totalLen);
+	const displaced = setOrig.subarray(prefixLen);
+
+	const trampLen = TRAMP_NULL_ARGS.length + displaced.length + 3;
+	const trampEnd = trampOff + trampLen;
+	if (trampEnd > segEnd) return null;
+
+	// Refuse if any known export in the same CS overlaps the slack slot.
+	for (const entry of [setCursor, moveCursor, checkCursor]) {
+		if (entry.seg === setCursor.seg && entry.off >= trampOff && entry.off < trampEnd) {
+			return null;
+		}
+	}
+
+	const relFwd = trampOff - (setCursor.off + prefixLen + 3);
+	const resumeOff = setCursor.off + totalLen;
+	const relBack = resumeOff - trampEnd;
+	if (relFwd < -32768 || relFwd > 32767 || relBack < -32768 || relBack > 32767) {
+		return null;
+	}
+
+	// Verify the entire trailing slack region is strictly 0x00 or 0x90.
+	for (let k = trampolinePa; k < trampolinePa + slackLen; k++) {
+		if (ram[k] !== 0x00 && ram[k] !== 0x90) {
+			return null;
+		}
+	}
+
+	const trampolineBytes = new Uint8Array(trampLen);
+	trampolineBytes.set(TRAMP_NULL_ARGS, 0);
+	trampolineBytes.set(displaced, TRAMP_NULL_ARGS.length);
+	const jmpOff = TRAMP_NULL_ARGS.length + displaced.length;
+	trampolineBytes[jmpOff] = 0xe9;
+	trampolineBytes[jmpOff + 1] = relBack & 0xff;
+	trampolineBytes[jmpOff + 2] = (relBack >>> 8) & 0xff;
+
+	const setJmp = new Uint8Array(totalLen);
+	setJmp.fill(0x90);
+	setJmp.set(setOrig.subarray(0, prefixLen), 0);
+	setJmp[prefixLen] = 0xe9;
+	setJmp[prefixLen + 1] = relFwd & 0xff;
+	setJmp[prefixLen + 2] = (relFwd >>> 8) & 0xff;
+
+	return { setOrig, setJmp, trampolinePa, trampolineBytes };
+}
+
+// Scans inside SetCursor (first 96 bytes) for the canonical Win16 real-mode NULL-pointer check:
+// `lds si, [bp+6]; mov ax, ds; or ax, si; jz skip_load`.
+function findWin16SetCursorNullJz(
+	ram: Uint8Array,
+	cpu: Win16CpuLike,
+	setCursor: DisplayEntryAddr
+): number {
+	const pat = [0xc5, 0x76, 0x06, 0x8c, 0xd8, 0x0b, 0xc6, 0x74];
+	const maxScan = Math.min(96, Math.max(0, setCursor.segLimit + 1 - setCursor.off));
+	if (maxScan < pat.length + 1) return -1;
+	const setLin = (setCursor.segBase + setCursor.off) >>> 0;
+	const basePa = win16LinRangeContigPa(ram, cpu, setLin, maxScan);
+	if (basePa < 0) return -1;
+	for (let i = 0; i <= maxScan - pat.length - 1; i++) {
+		let match = true;
+		for (let j = 0; j < pat.length; j++) {
+			if (ram[basePa + i + j] !== pat[j]) {
+				match = false;
+				break;
+			}
+		}
+		if (match) {
+			const rel = ram[basePa + i + pat.length];
+			if (rel > 0 && rel < 0x60) {
+				return basePa + i + pat.length - 1;
+			}
+		}
+	}
+	return -1;
+}
+
+function buildWin16MoveStub(setCursor: DisplayEntryAddr, moveCursor: DisplayEntryAddr): Uint8Array {
+	const stub = new Uint8Array(17);
+	// PUSH BP; MOV BP, SP; XOR AX, AX; MOV [BP+6], AX; MOV [BP+8], AX; POP BP
+	stub[0] = 0x55;
+	stub[1] = 0x89;
+	stub[2] = 0xe5;
+	stub[3] = 0x31;
+	stub[4] = 0xc0;
+	stub[5] = 0x89;
+	stub[6] = 0x46;
+	stub[7] = 0x06;
+	stub[8] = 0x89;
+	stub[9] = 0x46;
+	stub[10] = 0x08;
+	stub[11] = 0x5d;
+	if (setCursor.seg === moveCursor.seg) {
+		const rel = (setCursor.off - ((moveCursor.off + 15) & 0xffff)) & 0xffff;
+		stub[12] = 0xe9;
+		stub[13] = rel & 0xff;
+		stub[14] = (rel >>> 8) & 0xff;
+		return stub.subarray(0, 15);
+	}
+	stub[12] = 0xea;
+	stub[13] = setCursor.off & 0xff;
+	stub[14] = (setCursor.off >>> 8) & 0xff;
+	stub[15] = setCursor.seg & 0xff;
+	stub[16] = (setCursor.seg >>> 8) & 0xff;
+	return stub;
 }
 
 function findWin16DisplayCursorEntries(
@@ -1288,12 +1647,22 @@ function findWin16DisplayCursorEntries(
 									const segNo = ram[e + 2];
 									const off = rd16(ram, e + 3);
 									if (segNo >= 1 && segNo <= segCnt) {
-										const sel = rd16(ram, ne + segOff + (segNo - 1) * 10 + 8);
-										const base = win16SelBase(ram, cpu, sel);
-										if (base >= 0) {
-											const cpa = linearToPhysical(ram, cpu, (base + off) >>> 0);
+										const segEnt = ne + segOff + (segNo - 1) * 10;
+										const rawLen = rd16(ram, segEnt + 2);
+										const neSegLen = rawLen === 0 ? 0x10000 : rawLen;
+										const sel = rd16(ram, segEnt + 8);
+										const desc = win16SelDesc(ram, cpu, sel);
+										if (desc && off <= desc.limit) {
+											const cpa = linearToPhysical(ram, cpu, (desc.base + off) >>> 0);
 											if (cpa >= 0 && cpa + 17 <= ram.length) {
-												const ea = { seg: sel, off, pa: cpa };
+												const ea: DisplayEntryAddr = {
+													seg: sel,
+													off,
+													pa: cpa,
+													segBase: desc.base,
+													segLimit: desc.limit,
+													neSegLen,
+												};
 												if (ord === 102) ord102 = ea;
 												else if (ord === 103) ord103 = ea;
 												else ord104 = ea;
@@ -1326,7 +1695,8 @@ function findWin16DisplayCursorEntries(
 									if (ram[cur + 6] === 0xea) {
 										const off = rd16(ram, cur + 7);
 										const seg = rd16(ram, cur + 9);
-										ea = { seg, off, pa: seg * 16 + off };
+										const base = (seg * 16) >>> 0;
+										ea = { seg, off, pa: base + off, segBase: base, segLimit: 0xffff, neSegLen: 0x10000 };
 									}
 									cur += 11;
 								} else {
@@ -1334,8 +1704,19 @@ function findWin16DisplayCursorEntries(
 									const off = rd16(ram, cur + 4);
 									cur += 6;
 									if (segNo >= 1 && segNo <= segCnt) {
-										const seg = rd16(ram, ne + segOff + (segNo - 1) * 10 + 8);
-										ea = { seg, off, pa: seg * 16 + off };
+										const segEnt = ne + segOff + (segNo - 1) * 10;
+										const rawLen = rd16(ram, segEnt + 2);
+										const neSegLen = rawLen === 0 ? 0x10000 : rawLen;
+										const seg = rd16(ram, segEnt + 8);
+										const base = (seg * 16) >>> 0;
+										ea = {
+											seg,
+											off,
+											pa: base + off,
+											segBase: base,
+											segLimit: Math.max(0, neSegLen - 1),
+											neSegLen,
+										};
 									}
 								}
 							} else if (segInd === 0xfe) {
@@ -1345,8 +1726,27 @@ function findWin16DisplayCursorEntries(
 								const off = rd16(ram, cur + 1);
 								cur += 3;
 								if (segInd >= 1 && segInd <= segCnt) {
-									const seg = rd16(ram, ne + segOff + (segInd - 1) * 10 + 8);
-									ea = { seg, off, pa: seg * 16 + off };
+									const segEnt = ne + segOff + (segInd - 1) * 10;
+									const rawLen = rd16(ram, segEnt + 2);
+									const neSegLen = rawLen === 0 ? 0x10000 : rawLen;
+									const seg = rd16(ram, segEnt + 8);
+									const base = (seg * 16) >>> 0;
+									let arenaBytes = neSegLen;
+									if (base >= 16 && base <= ram.length) {
+										const ah = base - 16;
+										if (ram[ah] === 0x4d || ram[ah] === 0x5a) {
+											const sz = rd16(ram, ah + 3) * 16;
+											if (sz > neSegLen && sz <= 0x10000) arenaBytes = sz;
+										}
+									}
+									ea = {
+										seg,
+										off,
+										pa: base + off,
+										segBase: base,
+										segLimit: Math.max(0, arenaBytes - 1),
+										neSegLen,
+									};
 								}
 							}
 							if (ea && ea.pa + 17 <= ram.length) {
@@ -1380,7 +1780,8 @@ export class Win16GuestCursorState {
 	// Real-mode DISPLAY.DRV live shifted cursor copy (cur_and_mask + cur_xor_mask).
 	private realModeDisplayCursor: { pa: number; maskLen: number; original: Uint8Array } | null = null;
 	private displayPatch: Win16DisplayCursorPatch | null = null;
-	private displayScanFailed = false;
+	private displayScanFailures = 0;
+	private displayScanCtx: string | null = null;
 
 	reset(): void {
 		this.offset = null;
@@ -1391,38 +1792,65 @@ export class Win16GuestCursorState {
 		this.cachedImages.clear();
 		this.realModeDisplayCursor = null;
 		this.displayPatch = null;
-		this.displayScanFailed = false;
+		this.displayScanFailures = 0;
+		this.displayScanCtx = null;
 	}
 
 	private restoreDisplayDrv(ram: Uint8Array, cpu?: Win16CpuLike): boolean {
 		const patch = this.displayPatch;
+		this.displayPatch = null;
+		this.displayScanFailures = 0;
+		this.displayScanCtx = null;
 		if (!patch || patch.stage === DisplayPatchStage.Restored) return false;
 		let dirty = false;
-		if (patch.setCursor.pa + patch.setOrig.length <= ram.length) {
-			for (let i = 0; i < patch.setOrig.length; i++) {
-				if (ram[patch.setCursor.pa + i] !== patch.setOrig[i]) {
-					ram[patch.setCursor.pa + i] = patch.setOrig[i];
-					dirty = true;
-				}
-			}
+		// Restore SetCursor entry before zeroing the trampoline so no caller can jump into zeros.
+		if (
+			patch.setJmp.length > 0 &&
+			patch.setCursor.pa >= 0 &&
+			patch.setCursor.pa + patch.setOrig.length <= ram.length &&
+			bytesEqual(ram, patch.setCursor.pa, patch.setJmp)
+		) {
+			ram.set(patch.setOrig, patch.setCursor.pa);
+			dirty = true;
 		}
-		if (patch.moveCursor.pa + patch.moveOrig.length <= ram.length) {
-			for (let i = 0; i < patch.moveOrig.length; i++) {
-				if (ram[patch.moveCursor.pa + i] !== patch.moveOrig[i]) {
-					ram[patch.moveCursor.pa + i] = patch.moveOrig[i];
-					dirty = true;
-				}
-			}
+		if (patch.setJzPa >= 0 && patch.setJzPa < ram.length && ram[patch.setJzPa] === 0xeb) {
+			ram[patch.setJzPa] = 0x74;
+			dirty = true;
 		}
-		if (patch.checkCursor.pa < ram.length && ram[patch.checkCursor.pa] !== patch.checkOrig) {
+		if (
+			patch.trampolinePa > 0 &&
+			patch.trampolineBytes.length > 0 &&
+			bytesEqual(ram, patch.trampolinePa, patch.trampolineBytes)
+		) {
+			ram.fill(0x00, patch.trampolinePa, patch.trampolinePa + patch.trampolineBytes.length);
+			dirty = true;
+		}
+		let restoredAny = !patch.movePrebaked && !patch.checkPrebaked;
+		if (
+			!patch.movePrebaked &&
+			patch.moveCursor.pa >= 0 &&
+			patch.moveCursor.pa + patch.moveOrig.length <= ram.length &&
+			bytesEqual(ram, patch.moveCursor.pa, patch.moveStub)
+		) {
+			ram.set(patch.moveOrig, patch.moveCursor.pa);
+			dirty = true;
+			restoredAny = true;
+		}
+		if (
+			!patch.checkPrebaked &&
+			patch.checkCursor.pa >= 0 &&
+			patch.checkCursor.pa < ram.length &&
+			ram[patch.checkCursor.pa] === 0xcb
+		) {
 			ram[patch.checkCursor.pa] = patch.checkOrig;
 			dirty = true;
+			restoredAny = true;
 		}
 		patch.stage = DisplayPatchStage.Restored;
 		if (dirty) {
 			cpu?.invalidateCodeCache?.();
 		}
-		return true;
+		return restoredAny;
 	}
 
 	private syncDisplayDrv(ram: Uint8Array, cpu: Win16CpuLike, ptCursorPa: number, active: boolean): boolean {
@@ -1430,29 +1858,186 @@ export class Win16GuestCursorState {
 			this.restoreDisplayDrv(ram, cpu);
 			return false;
 		}
-		if (!this.displayPatch && !this.displayScanFailed) {
+		const scanCtx = `${cpu.ldtr.base >>> 0}:${cpu.mmu.cr0 >>> 0}`;
+		if (this.displayScanCtx !== scanCtx) {
+			this.displayScanCtx = scanCtx;
+			this.displayScanFailures = 0;
+		}
+
+		// Detect drift if DISPLAY.DRV was reloaded, discarded, or relocated while patched.
+		// Retain the prior patch record briefly so a partial drift preserves the true original
+		// bytes of any entry that still holds our stub.
+		let prevPatch: Win16DisplayCursorPatch | null = null;
+		if (
+			this.displayPatch &&
+			this.displayPatch.stage !== DisplayPatchStage.Restored &&
+			!isDisplayPatchIntact(this.displayPatch, ram)
+		) {
+			this.displayScanFailures = 0;
+			prevPatch = this.displayPatch;
+			this.displayPatch = null;
+		}
+
+		if (!this.displayPatch && this.displayScanFailures < MAX_WIN16_DISPLAY_SCAN_FAILURES) {
 			const entries = findWin16DisplayCursorEntries(ram, cpu);
 			if (entries) {
-				const moveLen = entries.setCursor.seg === entries.moveCursor.seg ? 15 : 17;
-				if (
-					entries.setCursor.pa + 6 <= ram.length &&
-					entries.moveCursor.pa + moveLen <= ram.length &&
-					entries.checkCursor.pa < ram.length
-				) {
-					this.displayPatch = {
-						...entries,
-						setOrig: ram.slice(entries.setCursor.pa, entries.setCursor.pa + 6),
-						moveOrig: ram.slice(entries.moveCursor.pa, entries.moveCursor.pa + moveLen),
-						checkOrig: ram[entries.checkCursor.pa],
-						armX: 0,
-						armY: 0,
-						stage: DisplayPatchStage.Restored,
-					};
+				const { setCursor, moveCursor, checkCursor } = entries;
+				const moveStub = buildWin16MoveStub(setCursor, moveCursor);
+				const moveLen = moveStub.length;
+				const moveEndOff = moveCursor.off + moveLen;
+				const moveSegOk =
+					moveEndOff <= moveCursor.segLimit + 1 &&
+					(moveCursor.neSegLen === 0 ||
+						moveCursor.neSegLen >= 0x10000 ||
+						moveEndOff <= moveCursor.neSegLen);
+				const checkSegOk = checkCursor.off <= checkCursor.segLimit;
+				const moveLin = (moveCursor.segBase + moveCursor.off) >>> 0;
+				const checkLin = (checkCursor.segBase + checkCursor.off) >>> 0;
+				const moveContigOk = win16LinRangeContigPa(ram, cpu, moveLin, moveLen) === moveCursor.pa;
+				const checkContigOk = linearToPhysical(ram, cpu, checkLin) === checkCursor.pa;
+				const boundsOk =
+					setCursor.pa >= 0 &&
+					setCursor.pa + 3 <= ram.length &&
+					moveCursor.pa >= 0 &&
+					moveCursor.pa + moveLen <= ram.length &&
+					checkCursor.pa >= 0 &&
+					checkCursor.pa < ram.length;
+
+				if (!boundsOk || !moveSegOk || !checkSegOk || !moveContigOk || !checkContigOk) {
+					this.displayScanFailures++;
+					return false;
 				}
+
+				let moveOrig: Uint8Array;
+				let movePrebaked: boolean;
+				if (
+					prevPatch &&
+					prevPatch.moveCursor.pa === moveCursor.pa &&
+					prevPatch.moveStub.length === moveLen &&
+					bytesEqual(ram, moveCursor.pa, prevPatch.moveStub)
+				) {
+					moveOrig = prevPatch.moveOrig;
+					movePrebaked = prevPatch.movePrebaked;
+				} else {
+					moveOrig = ram.slice(moveCursor.pa, moveCursor.pa + moveLen);
+					movePrebaked = bytesEqual(ram, moveCursor.pa, moveStub);
+				}
+
+				let checkOrig: number;
+				let checkPrebaked: boolean;
+				if (
+					prevPatch &&
+					prevPatch.checkCursor.pa === checkCursor.pa &&
+					ram[checkCursor.pa] === 0xcb
+				) {
+					checkOrig = prevPatch.checkOrig;
+					checkPrebaked = prevPatch.checkPrebaked;
+				} else {
+					checkOrig = ram[checkCursor.pa];
+					checkPrebaked = checkOrig === 0xcb;
+				}
+
+				let setOrig: Uint8Array;
+				let setJmp: Uint8Array;
+				let trampolinePa: number;
+				let trampolineBytes: Uint8Array;
+				if (
+					prevPatch &&
+					prevPatch.setCursor.pa === setCursor.pa &&
+					prevPatch.setJmp.length > 0 &&
+					bytesEqual(ram, setCursor.pa, prevPatch.setJmp)
+				) {
+					setOrig = prevPatch.setOrig;
+					setJmp = prevPatch.setJmp;
+					trampolinePa = prevPatch.trampolinePa;
+					trampolineBytes = prevPatch.trampolineBytes;
+				} else {
+					const plan = planWin16SetCursorTrampoline(ram, cpu, setCursor, moveCursor, checkCursor);
+					if (plan) {
+						setOrig = plan.setOrig;
+						setJmp = plan.setJmp;
+						trampolinePa = plan.trampolinePa;
+						trampolineBytes = plan.trampolineBytes;
+					} else {
+						setOrig = new Uint8Array(0);
+						setJmp = new Uint8Array(0);
+						trampolinePa = 0;
+						trampolineBytes = new Uint8Array(0);
+					}
+				}
+
+				let setJzPa = -1;
+				if (setJmp.length === 0) {
+					if (
+						prevPatch &&
+						prevPatch.setCursor.pa === setCursor.pa &&
+						prevPatch.setJzPa >= 0 &&
+						prevPatch.setJzPa < ram.length &&
+						ram[prevPatch.setJzPa] === 0xeb
+					) {
+						setJzPa = prevPatch.setJzPa;
+					} else {
+						setJzPa = findWin16SetCursorNullJz(ram, cpu, setCursor);
+					}
+				}
+
+				const setCheckLen = Math.max(setJmp.length, 3);
+				const physOverlap =
+					win16RangesOverlap(moveCursor.pa, moveLen, checkCursor.pa, 1) ||
+					win16RangesOverlap(moveCursor.pa, moveLen, setCursor.pa, setCheckLen) ||
+					win16RangesOverlap(setCursor.pa, setCheckLen, checkCursor.pa, 1) ||
+					(trampolinePa > 0 &&
+						trampolineBytes.length > 0 &&
+						(win16RangesOverlap(moveCursor.pa, moveLen, trampolinePa, trampolineBytes.length) ||
+							win16RangesOverlap(checkCursor.pa, 1, trampolinePa, trampolineBytes.length) ||
+							win16RangesOverlap(setCursor.pa, setCheckLen, trampolinePa, trampolineBytes.length)));
+				const segOverlap =
+					(moveCursor.seg === checkCursor.seg &&
+						win16RangesOverlap(moveCursor.off, moveLen, checkCursor.off, 1)) ||
+					(moveCursor.seg === setCursor.seg &&
+						win16RangesOverlap(moveCursor.off, moveLen, setCursor.off, setCheckLen)) ||
+					(setCursor.seg === checkCursor.seg &&
+						win16RangesOverlap(setCursor.off, setCheckLen, checkCursor.off, 1));
+				if (physOverlap || segOverlap) {
+					this.displayScanFailures++;
+					return false;
+				}
+
+				// Zero an abandoned trampoline only if it still matches our prior bytes.
+				if (
+					prevPatch &&
+					prevPatch.trampolinePa > 0 &&
+					prevPatch.trampolinePa !== trampolinePa &&
+					prevPatch.trampolineBytes.length > 0 &&
+					bytesEqual(ram, prevPatch.trampolinePa, prevPatch.trampolineBytes)
+				) {
+					ram.fill(0x00, prevPatch.trampolinePa, prevPatch.trampolinePa + prevPatch.trampolineBytes.length);
+					cpu.invalidateCodeCache?.();
+				}
+
+				this.displayPatch = {
+					setCursor,
+					moveCursor,
+					checkCursor,
+					setOrig,
+					setJmp,
+					trampolinePa,
+					trampolineBytes,
+					setJzPa,
+					moveOrig,
+					moveStub,
+					movePrebaked,
+					checkOrig,
+					checkPrebaked,
+					armX: 0,
+					armY: 0,
+					stage: DisplayPatchStage.Restored,
+				};
 			} else {
-				this.displayScanFailed = true;
+				this.displayScanFailures++;
 			}
 		}
+
 		const patch = this.displayPatch;
 		if (!patch) return false;
 		const curX = ptCursorPa >= 0 && ptCursorPa + 4 <= ram.length ? rd16(ram, ptCursorPa) : 0;
@@ -1464,59 +2049,46 @@ export class Win16GuestCursorState {
 				ram[patch.checkCursor.pa] = 0xcb;
 				dirty = true;
 			}
-			const stub = new Uint8Array(17);
-			stub[0] = 0x55;
-			stub[1] = 0x89;
-			stub[2] = 0xe5;
-			stub[3] = 0x31;
-			stub[4] = 0xc0;
-			stub[5] = 0x89;
-			stub[6] = 0x46;
-			stub[7] = 0x06;
-			stub[8] = 0x89;
-			stub[9] = 0x46;
-			stub[10] = 0x08;
-			stub[11] = 0x5d;
-			let len: number;
-			if (patch.setCursor.seg === patch.moveCursor.seg) {
-				const rel = (patch.setCursor.off - ((patch.moveCursor.off + 15) & 0xffff)) & 0xffff;
-				stub[12] = 0xe9;
-				stub[13] = rel & 0xff;
-				stub[14] = (rel >>> 8) & 0xff;
-				len = 15;
-			} else {
-				stub[12] = 0xea;
-				stub[13] = patch.setCursor.off & 0xff;
-				stub[14] = (patch.setCursor.off >>> 8) & 0xff;
-				stub[15] = patch.setCursor.seg & 0xff;
-				stub[16] = (patch.setCursor.seg >>> 8) & 0xff;
-				len = 17;
-			}
-			for (let i = 0; i < len; i++) {
-				if (ram[patch.moveCursor.pa + i] !== stub[i]) {
-					ram[patch.moveCursor.pa + i] = stub[i];
+			for (let i = 0; i < patch.moveStub.length; i++) {
+				if (ram[patch.moveCursor.pa + i] !== patch.moveStub[i]) {
+					ram[patch.moveCursor.pa + i] = patch.moveStub[i];
 					dirty = true;
 				}
 			}
+			// Write trampoline body before installing the SetCursor JMP rel16.
+			if (patch.trampolinePa > 0 && patch.setJmp.length > 0) {
+				ram.set(patch.trampolineBytes, patch.trampolinePa);
+				ram.set(patch.setJmp, patch.setCursor.pa);
+				patch.stage = DisplayPatchStage.Locked;
+				dirty = true;
+			} else if (patch.setJzPa >= 0) {
+				if (patch.setJzPa < ram.length && ram[patch.setJzPa] !== 0xeb) {
+					ram[patch.setJzPa] = 0xeb;
+					dirty = true;
+				}
+				patch.stage = DisplayPatchStage.Locked;
+			} else {
+				patch.stage = DisplayPatchStage.ArmedHide;
+			}
 			patch.armX = curX;
 			patch.armY = curY;
-			patch.stage = DisplayPatchStage.ArmedHide;
 			if (dirty) {
 				cpu.invalidateCodeCache?.();
 			}
-		} else {
-			if (ram[patch.checkCursor.pa] !== 0xcb) {
-				ram[patch.checkCursor.pa] = 0xcb;
-				cpu.invalidateCodeCache?.();
-			}
-			void curX;
-			void curY;
 		}
 		return true;
 	}
 
 	isDisplayPatched(): boolean {
 		return this.displayPatch !== null && this.displayPatch.stage !== DisplayPatchStage.Restored;
+	}
+
+	isSetCursorTrampolineLocked(): boolean {
+		return (
+			this.displayPatch !== null &&
+			this.displayPatch.stage === DisplayPatchStage.Locked &&
+			this.displayPatch.setJmp.length > 0
+		);
 	}
 
 	// Restores DISPLAY.DRV cursor entry points and any fallback-blanked Win16 CURSORSHAPE
