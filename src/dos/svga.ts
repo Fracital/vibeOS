@@ -549,6 +549,112 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		};
 	}
 
+	private sampleResizeFillPixel(oldW: number, oldH: number, oldStride: number, bppBytes: number): Uint8Array | null {
+		if (oldW <= 0 || oldH <= 0 || bppBytes <= 0 || bppBytes > 4) return null;
+		const sampleX = (oldW - 1) * bppBytes;
+		const fracs = [0.1, 0.25, 0.4, 0.55, 0.7];
+		const samples: Uint8Array[] = [];
+		for (let i = 0; i < fracs.length; i++) {
+			const sy = Math.min(oldH - 1, Math.floor(oldH * fracs[i]));
+			const off = sy * oldStride + sampleX;
+			if (off + bppBytes > this.vramSize) continue;
+			samples.push(this.vram.slice(off, off + bppBytes));
+		}
+		if (samples.length === 0) return null;
+		let best: Uint8Array | null = null;
+		let bestCount = 0;
+		for (let i = 0; i < samples.length; i++) {
+			const cand = samples[i];
+			let count = 0;
+			for (let j = 0; j < samples.length; j++) {
+				const other = samples[j];
+				let eq = true;
+				for (let k = 0; k < bppBytes; k++) {
+					if (cand[k] !== other[k]) {
+						eq = false;
+						break;
+					}
+				}
+				if (eq) count++;
+			}
+			if (count > bestCount) {
+				bestCount = count;
+				best = cand;
+			}
+		}
+		return bestCount >= 3 ? best : null;
+	}
+
+	private fillVramPixelSpan(start: number, end: number, px: Uint8Array, bppBytes: number): void {
+		if (end <= start || bppBytes <= 0) return;
+		if (bppBytes === 4 && this.vram32 && (start & 3) === 0 && (end & 3) === 0) {
+			const u32 = (px[0] | (px[1] << 8) | (px[2] << 16) | (px[3] << 24)) >>> 0;
+			this.vram32.fill(u32, start >>> 2, end >>> 2);
+			return;
+		}
+		if (bppBytes === 2) {
+			const b0 = px[0];
+			const b1 = px[1];
+			for (let p = start; p + 1 < end; p += 2) {
+				this.vram[p] = b0;
+				this.vram[p + 1] = b1;
+			}
+			return;
+		}
+		for (let p = start; p + bppBytes <= end; p += bppBytes) {
+			for (let k = 0; k < bppBytes; k++) {
+				this.vram[p + k] = px[k];
+			}
+		}
+	}
+
+	private pixelsEqual(off: number, px: Uint8Array, bppBytes: number): boolean {
+		for (let k = 0; k < bppBytes; k++) {
+			if (this.vram[off + k] !== px[k]) return false;
+		}
+		return true;
+	}
+
+	private countRowBgMatches(rowStart: number, width: number, bppBytes: number, bg: Uint8Array): number {
+		let matches = 0;
+		const samples = 8;
+		for (let s = 1; s <= samples; s++) {
+			const x = Math.min(width - 1, Math.floor((width * s) / (samples + 1)));
+			const off = rowStart + x * bppBytes;
+			if (off + bppBytes <= this.vramSize && this.pixelsEqual(off, bg, bppBytes)) {
+				matches++;
+			}
+		}
+		return matches;
+	}
+
+	private findBottomTaskbarBandHeight(
+		oldW: number,
+		oldH: number,
+		oldStride: number,
+		bppBytes: number,
+		solidBg: Uint8Array,
+	): number {
+		// Only detect a classic bottom-docked taskbar (24..64 px) sitting cleanly on a solid desktop.
+		const maxScan = Math.min(64, oldH - 1);
+		let bandH = 0;
+		for (let dy = 0; dy < maxScan; dy++) {
+			const y = oldH - 1 - dy;
+			const rowStart = y * oldStride;
+			const bgMatches = this.countRowBgMatches(rowStart, oldW, bppBytes, solidBg);
+			if (bgMatches <= 2) {
+				bandH++;
+			} else {
+				break;
+			}
+		}
+		if (bandH < 24 || bandH >= maxScan) return 0;
+		// Verify the row directly above the band is predominantly solid desktop background.
+		const aboveStart = (oldH - bandH - 1) * oldStride;
+		if (this.countRowBgMatches(aboveStart, oldW, bppBytes, solidBg) < 6) return 0;
+		return bandH;
+	}
+
 	private restrideCommittedVramForResize(): boolean {
 		if (
 			!this.resizeHoldActive ||
@@ -576,33 +682,87 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		if (oldEnd > this.vramSize || newEnd > this.vramSize) return false;
 		const copyH = Math.min(oldH, newH);
 		const copyBytes = Math.min(oldW, newW) * bppBytes;
+		const visBytes = newW * bppBytes;
+		// Sample desktop background pixel along the old right edge before row copies mutate VRAM.
+		// Using a majority solid color avoids black L-borders and avoids stretching the tray clock
+		// or taskbar bottom bevel across newly exposed right/bottom margins during resize.
+		const solidBg = this.sampleResizeFillPixel(oldW, oldH, oldStride, bppBytes);
+		// When growing vertically on a solid desktop, clear the old bottom-docked taskbar band
+		// so Explorer never exposes a stale taskbar strip above the newly positioned Luna bar.
+		const clearOldTaskbarH =
+			newH > oldH && solidBg !== null
+				? this.findBottomTaskbarBandHeight(oldW, oldH, oldStride, bppBytes, solidBg)
+				: 0;
+		const keepH = clearOldTaskbarH > 0 ? Math.max(0, copyH - clearOldTaskbarH) : copyH;
+		const edgePx = copyBytes >= bppBytes ? new Uint8Array(bppBytes) : null;
 		if (newStride >= oldStride) {
 			// Growing (or same) stride: reverse row order prevents overwriting unread rows.
-			for (let y = copyH - 1; y >= 0; y--) {
+			for (let y = keepH - 1; y >= 0; y--) {
 				const src = y * oldStride;
 				const dst = y * newStride;
 				if (src !== dst) {
 					this.vram.copyWithin(dst, src, src + copyBytes);
 				}
-				if (copyBytes < newStride) {
-					this.vram.fill(0, dst + copyBytes, dst + newStride);
+				if (copyBytes < visBytes) {
+					if (solidBg !== null) {
+						this.fillVramPixelSpan(dst + copyBytes, dst + visBytes, solidBg, bppBytes);
+					} else if (edgePx !== null) {
+						const edgeOff = dst + copyBytes - bppBytes;
+						for (let k = 0; k < bppBytes; k++) edgePx[k] = this.vram[edgeOff + k];
+						this.fillVramPixelSpan(dst + copyBytes, dst + visBytes, edgePx, bppBytes);
+					} else {
+						this.vram.fill(0, dst + copyBytes, dst + visBytes);
+					}
+				}
+				if (visBytes < newStride) {
+					this.vram.fill(0, dst + visBytes, dst + newStride);
 				}
 			}
 		} else {
 			// Shrinking stride: forward row order guarantees dst + newStride <= (y + 1) * oldStride.
-			for (let y = 0; y < copyH; y++) {
+			for (let y = 0; y < keepH; y++) {
 				const src = y * oldStride;
 				const dst = y * newStride;
 				if (src !== dst) {
 					this.vram.copyWithin(dst, src, src + copyBytes);
 				}
-				if (copyBytes < newStride) {
-					this.vram.fill(0, dst + copyBytes, dst + newStride);
+				if (copyBytes < visBytes) {
+					if (solidBg !== null) {
+						this.fillVramPixelSpan(dst + copyBytes, dst + visBytes, solidBg, bppBytes);
+					} else if (edgePx !== null) {
+						const edgeOff = dst + copyBytes - bppBytes;
+						for (let k = 0; k < bppBytes; k++) edgePx[k] = this.vram[edgeOff + k];
+						this.fillVramPixelSpan(dst + copyBytes, dst + visBytes, edgePx, bppBytes);
+					} else {
+						this.vram.fill(0, dst + copyBytes, dst + visBytes);
+					}
+				}
+				if (visBytes < newStride) {
+					this.vram.fill(0, dst + visBytes, dst + newStride);
 				}
 			}
 		}
-		if (copyH < newH) {
-			this.vram.fill(0, copyH * newStride, newEnd);
+		if (keepH < newH) {
+			if (solidBg !== null) {
+				for (let y = keepH; y < newH; y++) {
+					const dst = y * newStride;
+					this.fillVramPixelSpan(dst, dst + visBytes, solidBg, bppBytes);
+					if (visBytes < newStride) {
+						this.vram.fill(0, dst + visBytes, dst + newStride);
+					}
+				}
+			} else if (keepH > 0) {
+				const lastRowStart = (keepH - 1) * newStride;
+				for (let y = keepH; y < newH; y++) {
+					const dst = y * newStride;
+					this.vram.copyWithin(dst, lastRowStart, lastRowStart + visBytes);
+					if (visBytes < newStride) {
+						this.vram.fill(0, dst + visBytes, dst + newStride);
+					}
+				}
+			} else {
+				this.vram.fill(0, keepH * newStride, newEnd);
+			}
 		}
 		return true;
 	}

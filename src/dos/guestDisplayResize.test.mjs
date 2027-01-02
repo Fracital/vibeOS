@@ -312,7 +312,7 @@ test('BochsSvga winxp resize sequence holds across LEGACY_MODE/disable and restr
 	assert.equal(svga.getActiveMode().width, 800);
 	assert.equal(svga.getActiveMode().height, 600);
 
-	// 800x600 -> 816x612 (autoresize #1): old desktop preserved, right margin black, zero shear.
+	// 800x600 -> 816x612 (autoresize #1): old desktop preserved, right/bottom margin extends solid blue (no black border), zero shear.
 	writeDispi(1, 816);
 	writeDispi(2, 612);
 	writeDispi(3, 32);
@@ -323,7 +323,8 @@ test('BochsSvga winxp resize sequence holds across LEGACY_MODE/disable and restr
 	assert.deepEqual(readRgba(frame, 100, 200), [0x55, 0x77, 0xCC, 0xFF]);
 	assert.deepEqual(readRgba(frame, 799, 599), [0x33, 0xAA, 0x11, 0xFF]);
 	assert.deepEqual(readRgba(frame, 400, 300), [0x00, 0x4E, 0x98, 0xFF]);
-	assert.deepEqual(readRgba(frame, 805, 300), [0x00, 0x00, 0x00, 0xFF]);
+	assert.deepEqual(readRgba(frame, 805, 300), [0x00, 0x4E, 0x98, 0xFF]);
+	assert.deepEqual(readRgba(frame, 400, 605), [0x00, 0x4E, 0x98, 0xFF]);
 	// Old sheared index (200 * 800 + 100) in the 816 stride must remain blue background (not marker).
 	const shearedX = (200 * 800 + 100) % 816;
 	const shearedY = Math.floor((200 * 800 + 100) / 816);
@@ -489,4 +490,172 @@ test('BochsSvga.isBankedEnabled matches Rust parity so 0xA0000 clears never zero
 	assert.equal(svga.isBankedEnabled(), false);
 	writeDispi(4, 0x01);
 	assert.equal(svga.isBankedEnabled(), true);
+});
+
+test('BochsSvga restride fills solid desktop margins and clears stale bottom taskbar band on vertical grow', () => {
+	const svga = new BochsSvga();
+	const writeDispi = (idx, val) => {
+		svga.out16(0x01CE, idx);
+		svga.out16(0x01CF, val);
+	};
+	const writePx = (w, x, y, b, g, r) => {
+		const off = 4 * (y * w + x);
+		svga.vram[off] = b;
+		svga.vram[off + 1] = g;
+		svga.vram[off + 2] = r;
+		svga.vram[off + 3] = 0;
+	};
+	const readRgba = (frame, x, y) => {
+		const off = 4 * (y * frame.width + x);
+		return [frame.rgba[off], frame.rgba[off + 1], frame.rgba[off + 2], frame.rgba[off + 3]];
+	};
+
+	// Seed 800x600 XP blue desktop (0, 78, 152) with a 36px Luna taskbar band (564..599) and cyan clock tray.
+	writeDispi(4, 0);
+	writeDispi(1, 800);
+	writeDispi(2, 600);
+	writeDispi(3, 32);
+	writeDispi(4, 0x41);
+	for (let y = 0; y < 564; y++) {
+		for (let x = 0; x < 800; x++) {
+			writePx(800, x, y, 0x98, 0x4E, 0x00);
+		}
+	}
+	for (let y = 564; y < 600; y++) {
+		for (let x = 0; x < 720; x++) {
+			writePx(800, x, y, 0xDC, 0x5E, 0x24);
+		}
+		for (let x = 720; x < 800; x++) {
+			writePx(800, x, y, 0xF0, 0xB0, 0x20);
+		}
+	}
+	// Interior icon marker above the taskbar must survive verbatim.
+	writePx(800, 120, 200, 0x33, 0x77, 0xCC);
+
+	// 800x600 -> 816x612 under resize hold: margins fill blue, stale 564..599 taskbar clears to blue.
+	svga.setResizeHold(true);
+	writeDispi(4, 0);
+	writeDispi(1, 816);
+	writeDispi(2, 612);
+	writeDispi(3, 32);
+	writeDispi(4, 0x41);
+	let frame = svga.renderRgba();
+	assert.deepEqual(readRgba(frame, 120, 200), [0xCC, 0x77, 0x33, 0xFF]);
+	assert.deepEqual(readRgba(frame, 808, 300), [0x00, 0x4E, 0x98, 0xFF]);
+	assert.deepEqual(readRgba(frame, 808, 580), [0x00, 0x4E, 0x98, 0xFF]); // No stretched cyan clock tray
+	assert.deepEqual(readRgba(frame, 400, 563), [0x00, 0x4E, 0x98, 0xFF]);
+	assert.deepEqual(readRgba(frame, 400, 570), [0x00, 0x4E, 0x98, 0xFF]); // Old taskbar band cleared
+	assert.deepEqual(readRgba(frame, 400, 605), [0x00, 0x4E, 0x98, 0xFF]); // New bottom margin filled blue
+
+	// Varied (non-solid) desktop right edge extends edge pixels instead of black and preserves bottom rows.
+	writeDispi(4, 0);
+	writeDispi(1, 800);
+	writeDispi(2, 600);
+	writeDispi(3, 32);
+	writeDispi(4, 0x41);
+	for (let y = 0; y < 600; y++) {
+		for (let x = 0; x < 800; x++) {
+			writePx(800, x, y, y & 0xFF, (y * 3) & 0xFF, (y * 7) & 0xFF);
+		}
+	}
+	writeDispi(4, 0);
+	writeDispi(1, 816);
+	writeDispi(2, 612);
+	writeDispi(3, 32);
+	writeDispi(4, 0x41);
+	frame = svga.renderRgba();
+	assert.deepEqual(readRgba(frame, 805, 300), readRgba(frame, 799, 300));
+	assert.deepEqual(readRgba(frame, 400, 599), readRgba(frame, 400, 599));
+	assert.deepEqual(readRgba(frame, 400, 605), readRgba(frame, 400, 599));
+	// Non-solid pixel extended (not black).
+	assert.notDeepEqual(readRgba(frame, 805, 300), [0x00, 0x00, 0x00, 0xFF]);
+});
+
+test('GuestDisplayResizer ShellRealign uses SWP_NOREDRAW on PosTray and erases old tray strip without RDW_UPDATENOW on hwnd=0', () => {
+	const memory = new DosMemory(4 << 20);
+	const ram = memory.ram;
+	// Identity-map 0..4 MiB via 4 MiB PSE page directory at 0x10000.
+	const cr3 = 0x10000;
+	w32(ram, cr3, 0x0000_0083); // present + writable + PS (4 MiB)
+	const callEsp = 0x20000;
+	const retVa = 0x30000;
+	const setWindowPosVa = 0x40010;
+	const redrawWindowVa = 0x40020;
+	const postMsgVa = 0x40030;
+	const findWindowVa = 0x40040;
+
+	const cpu = new Cpu16(memory);
+	cpu.cpl = 3;
+	cpu.mmu.cr0 = 0x8000_0001;
+	cpu.mmu.cr3 = cr3;
+	cpu.mmu.cr4 = 0x10; // PSE
+	cpu.isLongMode64 = () => false;
+	const svga = new BochsSvga();
+	const machine = { cpu, memory, svga };
+	const resizer = new GuestDisplayResizer();
+	resizer['target'] = {
+		baseVa: 0x7E41_0000, // XP SP2/SP3 USER32 base
+		isWin9x: false,
+		changeDisplayVa: 0x40000,
+		retVa,
+		retPhys: [retVa, retVa + 1, retVa + 2],
+		retOrig: [0xCC, 0xCC, 0xCC],
+		retArmed: false,
+		hooks: [],
+		shell: {
+			findWindowVa,
+			findWindowExVa: 0,
+			getWindowVa: 0,
+			getWindowRectVa: 0,
+			setWindowPosVa,
+			sendMsgTimeoutVa: 0,
+			sendNotifyMsgVa: 0,
+			postMsgVa,
+			redrawWindowVa,
+			getForegroundVa: 0,
+			isZoomedVa: 0,
+			isWindowVisibleVa: 0,
+			systemParamsInfoVa: 0,
+		},
+		getProcAddrVa: 0,
+	};
+
+	const saved = {
+		eax: 0, ecx: 0, edx: 0, ebx: 0, esp: callEsp + 0x150, ebp: 0, esi: 0, edi: 0,
+		eip: 0x50000, eflags: 0x202, width: 816, height: 612, bpp: 32, includeBpp: true,
+		isWin9x: false, isShell: true, useStackTrampoline: false, callEsp, retVa, frameSize: 0x100,
+		prevXres: 800, prevYres: 600,
+		shellState: {
+			actualW: 816, actualH: 612, actualBpp: 32,
+			hwndProgman: 0, hwndDefView: 0, hwndListView: 0, hwndTray: 0x10020,
+			hwndTrayNotify: 0, hwndTrayClock: 0, hwndReBar: 0, hwndWorker: 0, hwndFg: 0,
+			tbH: 36, tbLeft: 0, tbTop: 564, tbRight: 800, tbBottom: 600, tbVisH: 36,
+			step: 16, // ShellStep.PosTray
+		},
+	};
+
+	// Step PosTray: verify SWP_NOREDRAW (0x0008) | SWP_NOCOPYBITS (0x0100) | SWP_ASYNCWINDOWPOS (0x4000).
+	const okPos = resizer['dispatchShellStep'](cpu, machine, saved, 0x7E41_0000, 0, resizer['target'].shell);
+	assert.equal(okPos, true);
+	assert.equal(cpu.eip, setWindowPosVa);
+	const swpFlags = r32(ram, callEsp + 4 + 6 * 4);
+	assert.ok((swpFlags & 0x0008) !== 0, 'PosTray must set SWP_NOREDRAW on XP');
+	assert.ok((swpFlags & 0x0100) !== 0, 'PosTray must set SWP_NOCOPYBITS on XP');
+	assert.ok((swpFlags & 0x4000) !== 0, 'PosTray must keep SWP_ASYNCWINDOWPOS');
+	assert.equal(r32(ram, callEsp + 4 + 3 * 4), 576); // new tbY = 612 - 36
+
+	// Return from PosTray -> EraseOldTray for vacated strip [0, 564, 816, 576].
+	resizer.inFlight = saved;
+	cpu.eax = 1;
+	resizer.onRetTrap(cpu, machine);
+	assert.equal(cpu.eip, redrawWindowVa);
+	assert.equal(r32(ram, callEsp + 4 + 0 * 4), 0); // hwnd = 0
+	const rectVa = r32(ram, callEsp + 4 + 1 * 4);
+	assert.equal(r32(ram, rectVa + 0), 0);
+	assert.equal(r32(ram, rectVa + 4), 564);
+	assert.equal(r32(ram, rectVa + 8), 816);
+	assert.equal(r32(ram, rectVa + 12), 576);
+	const rdwFlags = r32(ram, callEsp + 4 + 3 * 4);
+	assert.ok((rdwFlags & 0x0200) !== 0, 'EraseOldTray must pass RDW_ERASENOW');
+	assert.equal(rdwFlags & 0x0100, 0, 'EraseOldTray must never pass RDW_UPDATENOW on hwnd=0');
 });

@@ -216,22 +216,23 @@ const enum ShellStep {
 	RectTray = 14,
 	SetWorkArea = 15,
 	PosTray = 16,
-	NotifyTray = 17,
-	FindWorkerW = 18,
-	CheckWorkerVisible = 19,
-	PosWorkerW = 20,
-	GetForeground = 21,
-	CheckFgZoomed = 22,
-	PosFg = 23,
-	RedrawAllDesktop = 24,
-	FindTrayNotify = 25,
-	RedrawTrayNotify = 26,
-	FindTrayClock = 27,
-	RedrawTrayClock = 28,
-	FindReBar = 29,
-	RedrawReBar = 30,
-	RedrawTray = 31,
-	Done = 32,
+	EraseOldTray = 17,
+	NotifyTray = 18,
+	FindWorkerW = 19,
+	CheckWorkerVisible = 20,
+	PosWorkerW = 21,
+	GetForeground = 22,
+	CheckFgZoomed = 23,
+	PosFg = 24,
+	RedrawAllDesktop = 25,
+	FindTrayNotify = 26,
+	RedrawTrayNotify = 27,
+	FindTrayClock = 28,
+	RedrawTrayClock = 29,
+	FindReBar = 30,
+	RedrawReBar = 31,
+	RedrawTray = 32,
+	Done = 33,
 }
 
 interface ShellRealignState {
@@ -2165,10 +2166,11 @@ export class GuestDisplayResizer {
 					const tbX = (-overL) >>> 0;
 					const tbW = st.actualW + overL + overR;
 					const tbY = Math.max(0, st.actualH + overB - tbH);
-					// On XP, discard stale cached bits (SWP_NOCOPYBITS) and drop SWP_NOREDRAW so
-					// Shell_TrayWnd and TrayNotifyWnd repaint instead of keeping stale pixels.
+					// On XP, discard stale cached bits (SWP_NOCOPYBITS) and defer repaint
+					// (SWP_NOREDRAW) until RedrawAllDesktop erases the old taskbar strip and
+					// RedrawTray repaints Shell_TrayWnd and its children at the new position.
 					const swpTray = isXp
-						? SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOCOPYBITS | SWP_ASYNCWINDOWPOS
+						? SWP_NOACTIVATE | SWP_NOREDRAW | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOCOPYBITS | SWP_ASYNCWINDOWPOS
 						: SWP_NOACTIVATE | SWP_NOREDRAW | SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS;
 					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
 						st.hwndTray,
@@ -2178,6 +2180,45 @@ export class GuestDisplayResizer {
 						tbW,
 						tbH,
 						swpTray,
+					]);
+				}
+				case ShellStep.EraseOldTray: {
+					if (!isXp || st.hwndTray === 0 || shell.redrawWindowVa === 0) {
+						st.step = ShellStep.NotifyTray;
+						continue;
+					}
+					const tbH = Math.max(24, Math.min(64, st.tbH));
+					const prevH = saved.prevYres;
+					const overB =
+						st.actualH > 0 && st.tbBottom > st.actualH && st.tbBottom - st.actualH <= 8
+							? st.tbBottom - st.actualH
+							: prevH > 0 && st.tbBottom > prevH && st.tbBottom - prevH <= 8
+								? st.tbBottom - prevH
+								: 0;
+					const newTbY = Math.max(0, st.actualH + overB - tbH);
+					const stripTop = Math.max(0, st.tbTop);
+					const stripBottom = Math.min(newTbY, st.tbBottom);
+					const stripRight = Math.max(st.actualW, st.tbRight);
+					if (stripBottom <= stripTop || stripRight <= 0) {
+						st.step = ShellStep.NotifyTray;
+						continue;
+					}
+					const stripRect = new Uint8Array(16);
+					wr32(stripRect, 0, 0);
+					wr32(stripRect, 4, stripTop);
+					wr32(stripRect, 8, stripRight);
+					wr32(stripRect, 12, stripBottom);
+					if (!writeGuestVirt(ram, pg, rectVa, stripRect)) {
+						st.step = ShellStep.NotifyTray;
+						continue;
+					}
+					// Erase only the vacated old taskbar strip so the stale bar never appears
+					// above the repositioned Luna taskbar. Never pass RDW_UPDATENOW on hwnd=0.
+					return this.dispatchWin32Call(cpu, machine, saved, shell.redrawWindowVa, [
+						0,
+						rectVa,
+						0,
+						RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_ERASENOW,
 					]);
 				}
 				case ShellStep.NotifyTray:
@@ -2614,6 +2655,9 @@ export class GuestDisplayResizer {
 				st.step = st.hwndTray !== 0 ? ShellStep.PosTray : ShellStep.FindProgman;
 				break;
 			case ShellStep.PosTray:
+				st.step = ShellStep.EraseOldTray;
+				break;
+			case ShellStep.EraseOldTray:
 				st.step = ShellStep.NotifyTray;
 				break;
 			case ShellStep.NotifyTray:
