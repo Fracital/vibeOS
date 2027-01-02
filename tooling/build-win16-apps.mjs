@@ -7,8 +7,277 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { inflateSync } from 'node:zlib';
 
 const TMP_DIR = '/home/dev/.cache/vibebox/snapshots/ephemeral/win16_build';
+
+// Active Windows 3.0 VGA.DRV 16-color palette (attrPalette mapped through the
+// 6-bit VGA DAC in public/vibedos-states/win30.vds.br). Plane order in Win 3.0
+// DDB icons is scanline-interleaved RGBI (p0=R, p1=G, p2=B, p3=I).
+export const WIN30_VGA_PALETTE = [
+	[0, 0, 0],       // 0  black
+	[170, 0, 85],    // 1  dark red
+	[0, 170, 85],    // 2  dark green
+	[170, 170, 85],  // 3  olive
+	[85, 85, 170],   // 4  dark blue
+	[170, 85, 170],  // 5  dark magenta
+	[85, 170, 170],  // 6  dark cyan
+	[134, 138, 142], // 7  dark gray
+	[194, 198, 202], // 8  light gray
+	[255, 0, 0],     // 9  bright red
+	[0, 255, 0],     // 10 bright green
+	[255, 255, 0],   // 11 bright yellow
+	[0, 0, 255],     // 12 bright blue
+	[255, 0, 255],   // 13 bright magenta
+	[0, 255, 255],   // 14 bright cyan
+	[255, 255, 255], // 15 white
+];
+
+// Standard Windows 16-color DIB RGBQUAD table (matches SOL.EXE / REVERSI.EXE).
+const WIN16_DIB_PALETTE = [
+	[0, 0, 0],       // 0  black
+	[128, 0, 0],     // 1  maroon
+	[0, 128, 0],     // 2  green
+	[128, 128, 0],   // 3  olive
+	[0, 0, 128],     // 4  navy
+	[128, 0, 128],   // 5  purple
+	[0, 128, 128],   // 6  teal
+	[128, 128, 128], // 7  gray
+	[192, 192, 192], // 8  silver
+	[255, 0, 0],     // 9  red
+	[0, 255, 0],     // 10 lime
+	[255, 255, 0],   // 11 yellow
+	[0, 0, 255],     // 12 blue
+	[255, 0, 255],   // 13 magenta
+	[0, 255, 255],   // 14 cyan
+	[255, 255, 255], // 15 white
+];
+
+export const WIN30_GAME_ICON_PATHS = {
+	'WINMINE.EXE': 'public/icons/windows-real/apps/vapp-winmine-32.png',
+	'FREECELL.EXE': 'public/icons/windows-real/apps/vapp-freecell-32.png',
+	'MSHEARTS.EXE': 'public/icons/windows-real/apps/vapp-mshearts-32.png',
+	'SPIDER.EXE': 'public/icons/windows-real/apps/vapp-spider-32.png',
+	'PINBALL.EXE': 'public/icons/windows-real/apps/vapp-pinball-32.png',
+	'DOOM.EXE': 'tango/devices/32/input-gaming.png',
+	'CAVESTRY.EXE': 'public/icons/windows-real/apps/vapp-cavestory-32.png',
+	'FREECIV.EXE': 'public/icons/windows-real/apps/vapp-freeciv-32.png',
+	'HOVER.EXE': 'public/icons/windows-real/apps/vapp-hover-32.png',
+	'SKIFREE.EXE': 'public/icons/windows-real/apps/vapp-skifree-32.png',
+	'NETHACK.EXE': 'public/icons/windows-real/apps/vapp-nethack-32.png',
+	'BOWEP.EXE': 'tango/categories/32/applications-games.png',
+};
+
+function paethPredictor(a, b, c) {
+	const p = a + b - c;
+	const pa = Math.abs(p - a);
+	const pb = Math.abs(p - b);
+	const pc = Math.abs(p - c);
+	if (pa <= pb && pa <= pc) return a;
+	if (pb <= pc) return b;
+	return c;
+}
+
+export function decodePngRgba(filePath) {
+	const buf = readFileSync(filePath);
+	const pngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+	if (buf.length < 8 || !buf.subarray(0, 8).equals(pngSig)) {
+		throw new Error(`Invalid PNG signature: ${filePath}`);
+	}
+	let pos = 8;
+	let width = 0;
+	let height = 0;
+	let bitDepth = 0;
+	let colorType = 0;
+	let interlace = 0;
+	let plte = null;
+	let trns = null;
+	const idats = [];
+
+	while (pos + 8 <= buf.length) {
+		const len = buf.readUInt32BE(pos);
+		const type = buf.subarray(pos + 4, pos + 8).toString('ascii');
+		const data = buf.subarray(pos + 8, pos + 8 + len);
+		if (type === 'IHDR') {
+			width = data.readUInt32BE(0);
+			height = data.readUInt32BE(4);
+			bitDepth = data[8];
+			colorType = data[9];
+			interlace = data[12];
+		} else if (type === 'PLTE') {
+			plte = data;
+		} else if (type === 'tRNS') {
+			trns = data;
+		} else if (type === 'IDAT') {
+			idats.push(data);
+		} else if (type === 'IEND') {
+			break;
+		}
+		pos += 12 + len;
+	}
+
+	if (bitDepth !== 8 || interlace !== 0) {
+		throw new Error(`Unsupported PNG format (bitDepth=${bitDepth}, interlace=${interlace}): ${filePath}`);
+	}
+	const ch = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 3 || colorType === 0 ? 1 : 0;
+	if (!ch) {
+		throw new Error(`Unsupported PNG colorType=${colorType}: ${filePath}`);
+	}
+
+	const raw = inflateSync(Buffer.concat(idats));
+	const stride = width * ch;
+	const decoded = Buffer.alloc(height * stride);
+	for (let y = 0; y < height; y++) {
+		const filter = raw[y * (stride + 1)];
+		const src = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+		const row = decoded.subarray(y * stride, (y + 1) * stride);
+		const prev = y > 0 ? decoded.subarray((y - 1) * stride, y * stride) : null;
+		for (let x = 0; x < stride; x++) {
+			const a = x >= ch ? row[x - ch] : 0;
+			const b = prev ? prev[x] : 0;
+			const c = prev && x >= ch ? prev[x - ch] : 0;
+			let v = src[x];
+			if (filter === 1) v = (v + a) & 0xff;
+			else if (filter === 2) v = (v + b) & 0xff;
+			else if (filter === 3) v = (v + ((a + b) >> 1)) & 0xff;
+			else if (filter === 4) v = (v + paethPredictor(a, b, c)) & 0xff;
+			else if (filter !== 0) throw new Error(`Unsupported PNG filter=${filter}: ${filePath}`);
+			row[x] = v;
+		}
+	}
+
+	const rgba = Buffer.alloc(width * height * 4);
+	for (let i = 0; i < width * height; i++) {
+		const o = i * 4;
+		if (colorType === 6) {
+			rgba[o] = decoded[o];
+			rgba[o + 1] = decoded[o + 1];
+			rgba[o + 2] = decoded[o + 2];
+			rgba[o + 3] = decoded[o + 3];
+		} else if (colorType === 2) {
+			rgba[o] = decoded[i * 3];
+			rgba[o + 1] = decoded[i * 3 + 1];
+			rgba[o + 2] = decoded[i * 3 + 2];
+			rgba[o + 3] = 255;
+		} else if (colorType === 3) {
+			const idx = decoded[i];
+			rgba[o] = plte ? plte[idx * 3] : 0;
+			rgba[o + 1] = plte ? plte[idx * 3 + 1] : 0;
+			rgba[o + 2] = plte ? plte[idx * 3 + 2] : 0;
+			rgba[o + 3] = trns && idx < trns.length ? trns[idx] : 255;
+		} else if (colorType === 4) {
+			const g = decoded[i * 2];
+			rgba[o] = g;
+			rgba[o + 1] = g;
+			rgba[o + 2] = g;
+			rgba[o + 3] = decoded[i * 2 + 1];
+		} else {
+			const g = decoded[i];
+			rgba[o] = g;
+			rgba[o + 1] = g;
+			rgba[o + 2] = g;
+			rgba[o + 3] = 255;
+		}
+	}
+	return { width, height, rgba };
+}
+
+function nearestPaletteIndex(r, g, b, palette) {
+	let bestIdx = 0;
+	let bestDist = Infinity;
+	for (let i = 0; i < palette.length; i++) {
+		const dr = r - palette[i][0];
+		const dg = g - palette[i][1];
+		const db = b - palette[i][2];
+		// Weighted RGB distance favors green luminance accuracy on 16-color VGA.
+		const d = dr * dr * 3 + dg * dg * 4 + db * db * 2;
+		if (d < bestDist) {
+			bestDist = d;
+			bestIdx = i;
+		}
+	}
+	return bestIdx;
+}
+
+export function loadWin16IconFromPng(pngPath, palette = WIN30_VGA_PALETTE) {
+	const { width, height, rgba } = decodePngRgba(pngPath);
+	const size = 32;
+	const indices = new Uint8Array(size * size);
+	const alphaMask = new Uint8Array(size * size); // 1 = transparent, 0 = opaque
+
+	for (let y = 0; y < size; y++) {
+		const sy = Math.min(height - 1, Math.floor((y * height) / size));
+		for (let x = 0; x < size; x++) {
+			const sx = Math.min(width - 1, Math.floor((x * width) / size));
+			const o = (sy * width + sx) * 4;
+			const a = rgba[o + 3];
+			const p = y * size + x;
+			if (a < 128) {
+				alphaMask[p] = 1;
+				indices[p] = 0;
+			} else {
+				alphaMask[p] = 0;
+				indices[p] = nearestPaletteIndex(rgba[o], rgba[o + 1], rgba[o + 2], palette);
+			}
+		}
+	}
+
+	// Build Win 3.0 DDB icon header (12 bytes) + top-down 1bpp AND (128 B) +
+	// scanline-interleaved 4-plane top-down VGA XOR (512 B).
+	const hdr12 = Buffer.from([0x10, 0x00, 0x10, 0x00, 0x20, 0x00, 0x20, 0x00, 0x04, 0x00, 0x04, 0x01]);
+	const andPlane = Buffer.alloc(128);
+	const xorPlane = Buffer.alloc(512);
+	for (let y = 0; y < size; y++) {
+		for (let x = 0; x < size; x++) {
+			const p = y * size + x;
+			const byteX = x >> 3;
+			const bit = 0x80 >> (x & 7);
+			if (alphaMask[p]) {
+				andPlane[y * 4 + byteX] |= bit;
+			} else {
+				const c = indices[p];
+				for (let pl = 0; pl < 4; pl++) {
+					if ((c >> pl) & 1) {
+						xorPlane[y * 16 + pl * 4 + byteX] |= bit;
+					}
+				}
+			}
+		}
+	}
+
+	// Build Win16 RT_ICON(3) 4bpp DIB (40 + 64 + 512 + 128 = 744 bytes).
+	const dib = Buffer.alloc(744);
+	dib.writeUInt32LE(40, 0);    // biSize
+	dib.writeInt32LE(size, 4);   // biWidth
+	dib.writeInt32LE(size * 2, 8); // biHeight (XOR + AND)
+	dib.writeUInt16LE(1, 12);    // biPlanes
+	dib.writeUInt16LE(4, 14);    // biBitCount
+	const dibPalette = WIN16_DIB_PALETTE;
+	for (let i = 0; i < 16; i++) {
+		const q = 40 + i * 4;
+		dib[q + 0] = dibPalette[i][2]; // B
+		dib[q + 1] = dibPalette[i][1]; // G
+		dib[q + 2] = dibPalette[i][0]; // R
+		dib[q + 3] = 0;
+	}
+	const dibXorOff = 40 + 64;
+	const dibAndOff = dibXorOff + 512;
+	for (let y = 0; y < size; y++) {
+		const srcY = size - 1 - y; // bottom-up DIB
+		for (let x = 0; x < size; x++) {
+			const p = srcY * size + x;
+			const c = alphaMask[p] ? 0 : indices[p];
+			const xo = dibXorOff + y * 16 + (x >> 1);
+			if ((x & 1) === 0) dib[xo] |= (c & 0x0f) << 4;
+			else dib[xo] |= c & 0x0f;
+			if (alphaMask[p]) {
+				dib[dibAndOff + y * 4 + (x >> 3)] |= 0x80 >> (x & 7);
+			}
+		}
+	}
+
+	return { hdr12, andPlane, xorPlane, dib, indices, alphaMask };
+}
 
 // Universal Win16 ordinals (identical across Win 1.01, 2.03, 3.0, and 3.1):
 //   Mod 1 = KERNEL: 91=INITTASK, 30=WAITEVENT, 166=WINEXEC
@@ -31,7 +300,7 @@ function sanitizeModName(raw) {
 	return clean || 'VIBEW16';
 }
 
-function packNeExecutable(codeBytes, dataBytes, relocs, stackSize = 4096, heapSize = 1024, win3x = true, modName = 'VIBEW16') {
+export function packNeExecutable(codeBytes, dataBytes, relocs, stackSize = 4096, heapSize = 1024, win3x = true, modName = 'VIBEW16', iconDib = null) {
 	const shift = 4;
 	const align16 = (n) => (n + 15) & ~15;
 
@@ -52,7 +321,42 @@ function packNeExecutable(codeBytes, dataBytes, relocs, stackSize = 4096, heapSi
 	Buffer.from('This program requires Microsoft Windows.\r\n$', 'ascii').copy(mz, 0x4e);
 
 	const segTable = Buffer.alloc(16);
-	const resTable = Buffer.alloc(4);
+	let grpIconBuf = null;
+	let resTable;
+	if (iconDib && iconDib.length >= 40) {
+		const w = iconDib.readInt32LE(4) & 0xff;
+		const h = Math.floor(iconDib.readInt32LE(8) / 2) & 0xff;
+		const planes = iconDib.readUInt16LE(12);
+		const bitCount = iconDib.readUInt16LE(14);
+		const colorCount = bitCount <= 4 ? (1 << bitCount) & 0xff : bitCount === 8 ? 0 : 0;
+		grpIconBuf = Buffer.alloc(20);
+		grpIconBuf.writeUInt16LE(0, 0);              // idReserved
+		grpIconBuf.writeUInt16LE(1, 2);              // idType = ICON
+		grpIconBuf.writeUInt16LE(1, 4);              // idCount = 1
+		grpIconBuf[6] = w;
+		grpIconBuf[7] = h;
+		grpIconBuf[8] = colorCount;
+		grpIconBuf[9] = 0;
+		grpIconBuf.writeUInt16LE(planes, 10);
+		grpIconBuf.writeUInt16LE(bitCount, 12);
+		grpIconBuf.writeUInt32LE(iconDib.length, 14);
+		grpIconBuf.writeUInt16LE(1, 18);             // nID matches RT_ICON id 0x8001
+
+		// Match real Win 3.0 NE resource tables (SOL.EXE / REVERSI.EXE):
+		// RT_GROUP_ICON (0x800e) and RT_ICON (0x8003), rnFlags = 0x1c30.
+		resTable = Buffer.alloc(2 + 20 + 20 + 4);
+		resTable.writeUInt16LE(shift, 0);
+		resTable.writeUInt16LE(0x800e, 2);
+		resTable.writeUInt16LE(1, 4);
+		resTable.writeUInt16LE(0x1c30, 14);
+		resTable.writeUInt16LE(0x8001, 16);
+		resTable.writeUInt16LE(0x8003, 22);
+		resTable.writeUInt16LE(1, 24);
+		resTable.writeUInt16LE(0x1c30, 34);
+		resTable.writeUInt16LE(0x8001, 36);
+	} else {
+		resTable = Buffer.alloc(4);
+	}
 	const modBytes = Buffer.from(sanitizeModName(modName), 'ascii');
 	const resNames = Buffer.concat([Buffer.from([modBytes.length]), modBytes, Buffer.from([0, 0, 0])]);
 	const impNames = Buffer.from('\x00\x06KERNEL\x03GDI\x04USER', 'ascii');
@@ -88,7 +392,20 @@ function packNeExecutable(codeBytes, dataBytes, relocs, stackSize = 4096, heapSi
 	}
 
 	const seg2FileOff = align16(seg1FileOff + codeBytes.length + relocBuf.length);
-	const totalFileLen = align16(seg2FileOff + dataBytes.length);
+	let grpIconFileOff = 0;
+	let iconDibFileOff = 0;
+	let totalFileLen = align16(seg2FileOff + dataBytes.length);
+	if (grpIconBuf && iconDib) {
+		grpIconFileOff = totalFileLen;
+		const grpIconAligned = Math.ceil(grpIconBuf.length / (1 << shift));
+		iconDibFileOff = align16(grpIconFileOff + grpIconBuf.length);
+		const iconDibAligned = Math.ceil(iconDib.length / (1 << shift));
+		totalFileLen = align16(iconDibFileOff + iconDib.length);
+		resTable.writeUInt16LE(grpIconFileOff >>> shift, 10);
+		resTable.writeUInt16LE(grpIconAligned, 12);
+		resTable.writeUInt16LE(iconDibFileOff >>> shift, 30);
+		resTable.writeUInt16LE(iconDibAligned, 32);
+	}
 
 	segTable.writeUInt16LE(seg1FileOff >>> shift, 0);
 	segTable.writeUInt16LE(codeBytes.length, 2);
@@ -149,10 +466,14 @@ function packNeExecutable(codeBytes, dataBytes, relocs, stackSize = 4096, heapSi
 		relocBuf.copy(out, seg1FileOff + codeBytes.length);
 	}
 	dataBytes.copy(out, seg2FileOff);
+	if (grpIconBuf && iconDib) {
+		grpIconBuf.copy(out, grpIconFileOff);
+		iconDib.copy(out, iconDibFileOff);
+	}
 	return out;
 }
 
-function assembleWin16(name, asmText, win3x = true, modName = 'VIBEW16') {
+function assembleWin16(name, asmText, win3x = true, modName = 'VIBEW16', iconDib = null) {
 	mkdirSync(TMP_DIR, { recursive: true });
 	let relIdx = 0;
 	const relMeta = [];
@@ -187,7 +508,7 @@ function assembleWin16(name, asmText, win3x = true, modName = 'VIBEW16') {
 		});
 		const codeBytes = readFileSync(codeBin);
 		const dataBytes = readFileSync(dataBin);
-		return packNeExecutable(codeBytes, dataBytes, relocs, 4096, 1024, win3x, modName);
+		return packNeExecutable(codeBytes, dataBytes, relocs, 4096, 1024, win3x, modName, iconDib);
 	} finally {
 		for (const f of [sFile, oFile, codeBin, dataBin]) {
 			if (existsSync(f)) {
@@ -204,7 +525,7 @@ const escAsmStr = (s) =>
 		.replace(/[^\x20-\x7e]/g, ' ');
 
 /** Builds a tiny Win16 NE launcher that invokes WinExec(cmdLine, SW_SHOWNORMAL=1) in Win 3.0 / 3.1. */
-export function buildWin16WinExecExe(cmdLine, win3x = true) {
+export function buildWin16WinExecExe(cmdLine, win3x = true, iconDib = null) {
 	const asm = `
 .code16
 .section .text
@@ -231,7 +552,7 @@ _start:
 .space 16, 0
 cmd_str: .asciz "${escAsmStr(cmdLine)}"
 `;
-	return assembleWin16('winexec16', asm, win3x, cmdLine.split('\\').pop()?.replace(/\.exe$/i, '') || 'WINEXEC');
+	return assembleWin16('winexec16', asm, win3x, cmdLine.split('\\').pop()?.replace(/\.exe$/i, '') || 'WINEXEC', iconDib);
 }
 
 /**
@@ -241,7 +562,7 @@ cmd_str: .asciz "${escAsmStr(cmdLine)}"
  * packets from GetClientRect + ClientToScreen on WM_MOVE/WM_SIZE/WM_SHOWWINDOW/WM_ACTIVATE
  * and HWND_DESTROY on WM_DESTROY before PostQuitMessage(0).
  */
-export function buildWin16HostExe(appId, win3x = true, useDefaultPos = win3x) {
+export function buildWin16HostExe(appId, win3x = true, useDefaultPos = win3x, iconDib = null) {
 	const safeId = escAsmStr(appId).slice(0, 112);
 	const modName = sanitizeModName(appId);
 	const className = `VW16_${modName}`;
@@ -615,7 +936,7 @@ app_id:     .asciz "${safeId}"
 cls_name:   .asciz "${className}"
 win_title:  .asciz "${titleStr}"
 `;
-	return assembleWin16('w16host', asm, win3x, appId);
+	return assembleWin16('w16host', asm, win3x, appId, iconDib);
 }
 
 const WINEXEC_WIN31 = {
@@ -650,29 +971,37 @@ const WINEXEC_WIN30 = {
 
 const win16BuildCache = new Map();
 
-export function buildWin16AppForId(appId, edition = 'win31') {
+export function buildWin16AppForId(appId, edition = 'win31', iconDib = null) {
 	const cacheKey = `${edition}:${appId}`;
-	const hit = win16BuildCache.get(cacheKey);
-	if (hit) return hit;
+	if (!iconDib) {
+		const hit = win16BuildCache.get(cacheKey);
+		if (hit) return hit;
+	}
 
 	const win3x = edition === 'win30' || edition === 'win31';
 	const useDefaultPos = edition === 'win203' || win3x;
+	let isWinExec = false;
 	let buf;
 	if (edition === 'win31' && WINEXEC_WIN31[appId]) {
-		buf = buildWin16WinExecExe(WINEXEC_WIN31[appId], true);
+		isWinExec = true;
+		buf = buildWin16WinExecExe(WINEXEC_WIN31[appId], true, iconDib);
 	} else if (edition === 'win30' && WINEXEC_WIN30[appId]) {
-		buf = buildWin16WinExecExe(WINEXEC_WIN30[appId], true);
+		isWinExec = true;
+		buf = buildWin16WinExecExe(WINEXEC_WIN30[appId], true, iconDib);
 	} else {
-		buf = buildWin16HostExe(appId, win3x, useDefaultPos);
+		buf = buildWin16HostExe(appId, win3x, useDefaultPos, iconDib);
 	}
 
-	if (buf.length > 2048) {
-		throw new Error(`Win16 NE binary for ${cacheKey} exceeds 2048 bytes (${buf.length}B)`);
+	const maxBytes = isWinExec ? 2048 : 4096;
+	if (buf.length > maxBytes) {
+		throw new Error(`Win16 NE binary for ${cacheKey} exceeds ${maxBytes} bytes (${buf.length}B)`);
 	}
 	if (buf[0] !== 0x4d || buf[1] !== 0x5a || buf[0x80] !== 0x4e || buf[0x81] !== 0x45) {
 		throw new Error(`Invalid Win16 MZ/NE header for ${cacheKey}`);
 	}
-	win16BuildCache.set(cacheKey, buf);
+	if (!iconDib) {
+		win16BuildCache.set(cacheKey, buf);
+	}
 	return buf;
 }
 

@@ -8,10 +8,15 @@
 // Usage:
 //   node --experimental-transform-types tooling/merge-progman-games.mjs [--dry-run] [win30|win31|all]
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import zlib from 'node:zlib';
 import { registerHooks } from 'node:module';
+import {
+	WIN30_GAME_ICON_PATHS,
+	buildWin16AppForId,
+	loadWin16IconFromPng,
+} from './build-win16-apps.mjs';
 
 registerHooks({
 	resolve(specifier, context, next) {
@@ -32,7 +37,9 @@ const SNAP_CONFIGS = {
 		dataStart: 190,
 		spc: 4,
 		fat1: 64,
-		fat2: 127,
+		fat2: 111,
+		rootStart: 158,
+		rootSectors: 32,
 		// Prefer the richer 14-item VGAMES.GRP image if it exists in dirty sectors
 		// (contains Hover!, SkiFree, NetHack, BOWEP, Reversi in addition to the 9 in LBA 15230).
 		preferFallbackVgamesLba: 15030,
@@ -43,15 +50,47 @@ const SNAP_CONFIGS = {
 		spc: 4,
 		fat1: 64,
 		fat2: 129,
+		rootStart: 194,
+		rootSectors: 32,
 		preferFallbackVgamesLba: null,
 	},
 };
 
-function openVextReader(vextName, dirty) {
-	const vextPath = `${VPACK_DIR}/pages.eli.gift_vibedos_catalogs_extents_${vextName}.vext.br`;
-	if (!existsSync(vextPath)) {
-		throw new Error(`Missing cached vext file: ${vextPath}`);
+const WIN30_GAME_APP_IDS = {
+	'WINMINE.EXE': 'win2k-winmine',
+	'FREECELL.EXE': 'win2k-freecell',
+	'MSHEARTS.EXE': 'winxp-mshearts',
+	'SPIDER.EXE': 'winxp-spider',
+	'PINBALL.EXE': 'winxp-pinball',
+	'DOOM.EXE': 'game-doom-win32',
+	'CAVESTRY.EXE': 'vapp-cavestory',
+	'FREECIV.EXE': 'vapp-freeciv',
+	'HOVER.EXE': 'vapp-hover',
+	'SKIFREE.EXE': 'vapp-skifree',
+	'NETHACK.EXE': 'vapp-nethack',
+	'BOWEP.EXE': 'vapp-bowep',
+};
+
+function findCachedVextPath(vextName) {
+	const candidates = [
+		`${VPACK_DIR}/pages.eli.gift_vibedos_catalogs_extents_${vextName}.vext.br`,
+		`${VPACK_DIR}/vibedos-catalog.pages.dev_vibedos_catalogs_extents_${vextName}.vext.br`,
+	];
+	for (const p of candidates) {
+		if (existsSync(p)) return p;
 	}
+	if (existsSync(VPACK_DIR)) {
+		const re = new RegExp(`extents_${vextName}\\.vext\\.br`);
+		const matches = readdirSync(VPACK_DIR).filter((f) => re.test(f)).sort();
+		if (matches.length > 0) {
+			return `${VPACK_DIR}/${matches[matches.length - 1]}`;
+		}
+	}
+	throw new Error(`Missing cached vext file for ${vextName} in ${VPACK_DIR}`);
+}
+
+function openVextReader(vextName, dirty) {
+	const vextPath = findCachedVextPath(vextName);
 	const map = parseCatalogExtentMap(zlib.brotliDecompressSync(readFileSync(vextPath)));
 	const packCache = new Map();
 	const nExt = map.extents.length / 4;
@@ -135,6 +174,92 @@ function setFat16Entry(dirty, readSec, fatLba, cluster, value) {
 	const sec = dirty.has(lba) ? Buffer.from(dirty.get(lba)) : readSec(lba);
 	sec.writeUInt16LE(value & 0xffff, off % 512);
 	dirty.set(lba, sec);
+}
+
+function getFat16Entry(readSec, fatLba, cluster) {
+	const off = cluster * 2;
+	const sec = readSec(fatLba + Math.floor(off / 512));
+	return sec.readUInt16LE(off % 512);
+}
+
+function getFat16MaxCluster(readSec, cfg) {
+	const bpb = readSec(cfg.fat1 - 1);
+	const totSec = bpb.readUInt16LE(19) || bpb.readUInt32LE(32);
+	const partitionStart = cfg.fat1 - bpb.readUInt16LE(14);
+	return Math.floor((totSec - (cfg.dataStart - partitionStart)) / cfg.spc) + 1;
+}
+
+function allocateFat16Clusters(dirty, readSec, cfg, count, startHint = 2) {
+	const maxCl = getFat16MaxCluster(readSec, cfg);
+	const allocated = [];
+	const seen = new Set();
+	for (let pass = 0; pass < 2 && allocated.length < count; pass++) {
+		const from = pass === 0 ? Math.max(2, startHint) : 2;
+		const to = pass === 0 ? maxCl : Math.max(2, startHint) - 1;
+		for (let cl = from; cl <= to && allocated.length < count; cl++) {
+			if (seen.has(cl)) continue;
+			if (getFat16Entry(readSec, cfg.fat1, cl) === 0) {
+				seen.add(cl);
+				allocated.push(cl);
+			}
+		}
+	}
+	if (allocated.length < count) {
+		throw new Error(`Out of free FAT16 clusters (needed ${count}, found ${allocated.length})`);
+	}
+	for (let i = 0; i < allocated.length; i++) {
+		const next = i + 1 < allocated.length ? allocated[i + 1] : 0xffff;
+		setFat16Entry(dirty, readSec, cfg.fat1, allocated[i], next);
+		setFat16Entry(dirty, readSec, cfg.fat2, allocated[i], next);
+	}
+	return allocated;
+}
+
+function ensureChainCapacity(dirty, readSec, cfg, chain, neededBytes) {
+	const clusterBytes = cfg.spc * 512;
+	const neededClusters = Math.max(1, Math.ceil(neededBytes / clusterBytes));
+	if (chain.length >= neededClusters) return chain;
+	const extraCount = neededClusters - chain.length;
+	const startHint = chain[chain.length - 1] + 1;
+	const extra = allocateFat16Clusters(dirty, readSec, cfg, extraCount, startHint);
+	const prevTail = chain[chain.length - 1];
+	setFat16Entry(dirty, readSec, cfg.fat1, prevTail, extra[0]);
+	setFat16Entry(dirty, readSec, cfg.fat2, prevTail, extra[0]);
+	return [...chain, ...extra];
+}
+
+function findDirEntryInRange(readSec, lbas, targetUpper, includeDirs = false) {
+	for (const lba of lbas) {
+		const sec = readSec(lba);
+		for (let o = 0; o + 32 <= sec.length; o += 32) {
+			const f = sec[o];
+			if (f === 0 || f === 0xe5) continue;
+			const attr = sec[o + 11];
+			if (attr === 0x0f || (attr & 0x08)) continue;
+			if (!includeDirs && (attr & 0x10)) continue;
+			const name = sec.subarray(o, o + 8).toString('ascii').trim();
+			const ext = sec.subarray(o + 8, o + 11).toString('ascii').trim();
+			const full = ext ? `${name}.${ext}` : name;
+			if (full.toUpperCase() === targetUpper) {
+				return {
+					lba,
+					off: o,
+					cluster: sec.readUInt16LE(o + 26),
+					size: sec.readUInt32LE(o + 28),
+				};
+			}
+		}
+	}
+	return null;
+}
+
+function getChainLbas(cfg, chain) {
+	const out = [];
+	for (const cl of chain) {
+		const base = cfg.dataStart + (cl - 2) * cfg.spc;
+		for (let i = 0; i < cfg.spc; i++) out.push(base + i);
+	}
+	return out;
 }
 
 function readCString(buf, off) {
@@ -390,6 +515,92 @@ function findDirEntry(dirty, targetUpper) {
 	return null;
 }
 
+function upgradeWin30GamesIcons(dirty, readSec, cfg, gamesEntry, dryRun) {
+	const gamesChain = fatChain(readSec, cfg.fat1, gamesEntry.cluster);
+	const gamesBuf = readChainBytes(readSec, cfg, gamesChain, gamesEntry.size);
+	const parsed = parsePmcc(gamesBuf);
+	if (!parsed) {
+		throw new Error('[win30] failed to parse GAMES.GRP PMCC header for icon upgrade');
+	}
+
+	const needsUpgrade = parsed.items.filter((it) => {
+		const base = it.cmd.split(/[\\/]/).pop().toUpperCase();
+		return WIN30_GAME_ICON_PATHS[base] && (it.iconPath.toUpperCase() === 'PROGMAN.EXE' || it.xorPlane.length < 512);
+	});
+	if (needsUpgrade.length === 0) {
+		console.log('[win30] GAMES.GRP icons already upgraded (no PROGMAN.EXE / 1bpp fallbacks)');
+		return false;
+	}
+
+	const rootLbas = Array.from({ length: cfg.rootSectors }, (_, i) => cfg.rootStart + i);
+	const vibeosDir = findDirEntryInRange(readSec, rootLbas, 'VIBEOS', true);
+	const vibeosLbas = vibeosDir ? getChainLbas(cfg, fatChain(readSec, cfg.fat1, vibeosDir.cluster)) : [];
+
+	const exeUpdates = [];
+	let upgradedCount = 0;
+	for (const it of parsed.items) {
+		const base = it.cmd.split(/[\\/]/).pop().toUpperCase();
+		const pngRel = WIN30_GAME_ICON_PATHS[base];
+		if (!pngRel) continue;
+		const pngPath = resolve(pngRel);
+		if (!existsSync(pngPath)) {
+			throw new Error(`[win30] missing icon PNG for ${base}: ${pngPath}`);
+		}
+		const icon = loadWin16IconFromPng(pngPath);
+		it.header = icon.hdr12;
+		it.andPlane = icon.andPlane;
+		it.xorPlane = icon.xorPlane;
+		it.iconPath = it.cmd;
+		it.iIcon = 0;
+		upgradedCount++;
+
+		const appId = WIN30_GAME_APP_IDS[base];
+		if (appId && vibeosLbas.length > 0) {
+			const exeEntry = findDirEntryInRange(readSec, vibeosLbas, base, false);
+			if (exeEntry) {
+				const exeBuf = buildWin16AppForId(appId, 'win30', icon.dib);
+				exeUpdates.push({ base, exeEntry, exeBuf });
+			}
+		}
+	}
+
+	const newGamesBuf = buildPmcc(parsed.header, parsed.name || 'Games', parsed.items, 5);
+	const clusterBytes = cfg.spc * 512;
+	const newGamesClusters = Math.ceil(newGamesBuf.length / clusterBytes);
+	console.log(
+		`[win30] icon upgrade plan: ${upgradedCount}/${parsed.items.length} Games items cbXOR 128->512, GAMES.GRP ${gamesEntry.size}B (${gamesChain.length} cl) -> ${newGamesBuf.length}B (${newGamesClusters} cl), ${exeUpdates.length} C:\\VIBEOS\\*.EXE stubs with RT_ICON/RT_GROUP_ICON`,
+	);
+	if (dryRun) {
+		for (const u of exeUpdates) {
+			const oldCl = fatChain(readSec, cfg.fat1, u.exeEntry.cluster).length;
+			const newCl = Math.ceil(u.exeBuf.length / clusterBytes);
+			console.log(`  [dry-run] ${u.base}: ${u.exeEntry.size}B (${oldCl} cl) -> ${u.exeBuf.length}B (${newCl} cl)`);
+		}
+		return true;
+	}
+
+	// 1. Extend GAMES.GRP FAT chain (updating both FAT1 and FAT2) and write new PMCC bytes.
+	const finalGamesChain = ensureChainCapacity(dirty, readSec, cfg, gamesChain, newGamesBuf.length);
+	writeChainBytes(dirty, cfg, finalGamesChain, newGamesBuf);
+	const gDir = dirty.has(gamesEntry.lba) ? Buffer.from(dirty.get(gamesEntry.lba)) : readSec(gamesEntry.lba);
+	gDir.writeUInt32LE(newGamesBuf.length, gamesEntry.off + 28);
+	dirty.set(gamesEntry.lba, gDir);
+	console.log(`[win30] GAMES.GRP FAT chain: [${finalGamesChain.join(', ')}] (FAT1=${cfg.fat1}, FAT2=${cfg.fat2})`);
+
+	// 2. Rewrite each C:\VIBEOS\<GAME>.EXE stub with embedded RT_ICON(3) + RT_GROUP_ICON(14).
+	for (const u of exeUpdates) {
+		const curChain = fatChain(readSec, cfg.fat1, u.exeEntry.cluster);
+		const nextChain = ensureChainCapacity(dirty, readSec, cfg, curChain, u.exeBuf.length);
+		writeChainBytes(dirty, cfg, nextChain, u.exeBuf);
+		const eDir = dirty.has(u.exeEntry.lba) ? Buffer.from(dirty.get(u.exeEntry.lba)) : readSec(u.exeEntry.lba);
+		eDir.writeUInt32LE(u.exeBuf.length, u.exeEntry.off + 28);
+		dirty.set(u.exeEntry.lba, eDir);
+		console.log(`  wrote ${u.base}: ${u.exeBuf.length}B chain=[${nextChain.join(',')}]`);
+	}
+
+	return true;
+}
+
 function mergeClassicSnapshot(snap, cfg, dryRun) {
 	const snapPath = resolve(`public/vibedos-states/${snap}.vds.br`);
 	const raw = zlib.brotliDecompressSync(readFileSync(snapPath));
@@ -496,11 +707,7 @@ function mergeClassicSnapshot(snap, cfg, dryRun) {
 	const { text: newIniText, removedEntries } = rewriteProgmanIni(iniText, removeBasenames);
 	const newIniBuf = Buffer.from(newIniText, 'latin1');
 	const iniChanged = removedEntries.length > 0;
-	if (!vgamesEntry && !iniChanged) {
-		console.log(`[${snap}] no empty groups to prune in PROGMAN.INI`);
-		return false;
-	}
-	if (newIniBuf.length > iniChain.length * cfg.spc * 512) {
+	if (iniChanged && newIniBuf.length > iniChain.length * cfg.spc * 512) {
 		throw new Error(`[${snap}] updated PROGMAN.INI exceeds cluster chain capacity`);
 	}
 
@@ -511,6 +718,16 @@ function mergeClassicSnapshot(snap, cfg, dryRun) {
 		console.log(
 			`[${snap}] PROGMAN.INI plan: removed ${removedEntries.join(', ')} (${iniEntry.size}B -> ${newIniBuf.length}B)`,
 		);
+	}
+
+	let gamesChanged = false;
+	if (snap === 'win30' && !vgamesEntry) {
+		gamesChanged = upgradeWin30GamesIcons(dirty, readSec, cfg, gamesEntry, dryRun);
+	}
+
+	if (!vgamesEntry && !iniChanged && !gamesChanged) {
+		console.log(`[${snap}] no empty groups to prune in PROGMAN.INI`);
+		return false;
 	}
 
 	if (dryRun) return true;
@@ -531,6 +748,13 @@ function mergeClassicSnapshot(snap, cfg, dryRun) {
 		for (const cl of gamesChain) {
 			setFat16Entry(dirty, readSec, cfg.fat1, cl, 0x0000);
 			setFat16Entry(dirty, readSec, cfg.fat2, cl, 0x0000);
+		}
+		if (snap === 'win30') {
+			upgradeWin30GamesIcons(dirty, readSec, cfg, {
+				...gamesEntry,
+				cluster: vgamesEntry.cluster,
+				size: mergedBuf.length,
+			}, false);
 		}
 	}
 
