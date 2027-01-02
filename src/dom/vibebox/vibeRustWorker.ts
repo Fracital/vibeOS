@@ -773,9 +773,10 @@ function syncWinCeMode(): void {
 function syncWin16DisplayCursor(): void {
 	if (!x || !h || isWinCeGuest() || (cursorEraSet !== 'win31' && cursorEraSet !== 'win9x')) return;
 	const rustSync = typeof x.vibe_sync_win16_display_cursor === 'function';
-	pointer.setRustManagesDisplayDrv(rustSync);
 	if (rustSync && hostDomCursorActive) {
-		x.vibe_sync_win16_display_cursor!(h);
+		pointer.setRustManagesDisplayDrv(x.vibe_sync_win16_display_cursor!(h) !== 0);
+	} else {
+		pointer.setRustManagesDisplayDrv(false);
 	}
 }
 
@@ -1898,6 +1899,14 @@ function applyQueuedMouse(q: QueuedMouse): void {
 	}
 }
 
+function ps2AuxQueuePending(): boolean {
+	return (
+		(x?.vibe_mouse_transport?.(h) ?? 0) === 5 &&
+		typeof x?.vibe_input_state === 'function' &&
+		((x.vibe_input_state(h) >>> 8) & 0xff) > 0
+	);
+}
+
 /** Applies queued input after a guest slice: moves in order, stopping after one button edge. */
 function drainQueuedMouse(): void {
 	if (queuedMouse.length === 0) {
@@ -1928,11 +1937,12 @@ function drainQueuedMouse(): void {
 	if (queuedMouse.length > 0) wakeOnInput();
 }
 
-/** Returns true when the event was queued behind an earlier button edge. */
+/** Returns true when the event was queued behind an earlier button edge or pending PS/2 aux bytes. */
 function queueMouseIfNeeded(q: QueuedMouse): boolean {
 	const tail = queuedMouse.length > 0 ? queuedMouse[queuedMouse.length - 1].buttons : lastAppliedButtons;
 	q.edge = q.buttons !== tail;
-	if (queuedMouse.length === 0 && (!q.edge || lastEdgeRunSeq !== guestRunSeq)) return false;
+	const waitForAux = q.edge && ps2AuxQueuePending();
+	if (queuedMouse.length === 0 && (!q.edge || (lastEdgeRunSeq !== guestRunSeq && !waitForAux))) return false;
 	if (queuedMouse.length < 256) queuedMouse.push(q);
 	return true;
 }
@@ -2132,6 +2142,9 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 		case 'pointer':
 			if (x && h && !restoring) {
 				const btn = msg.buttons & 7;
+				if (btn !== lastAppliedButtons && queuedMouse.length === 0 && (hasPendingAbs || hasPendingRel)) {
+					flushPendingMouse();
+				}
 				if (queueMouseIfNeeded({ kind: 'pointer', x: msg.x, y: msg.y, buttons: btn, edge: false })) {
 					hasPendingAbs = false;
 				} else if (btn !== lastAppliedButtons) {

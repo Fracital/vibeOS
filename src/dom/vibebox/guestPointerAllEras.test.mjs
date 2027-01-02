@@ -428,3 +428,29 @@ test('vibeRustWorker keeps GuestKernelMouseSync enabled for win9x (excluding Win
 	assert.ok(nudgeMatch, 'maybeNudgeEraseBakedCursor not found in vibeRustWorker.ts');
 	assert.match(nudgeMatch[0], /tr === 5 && cursorEraSet === 'win9x' && !isWinCeGuest\(\)/);
 });
+
+test('vibeRustWorker honors vibe_sync_win16_display_cursor return value and gates PS/2 button edges behind pending aux bytes', async () => {
+	const { readFileSync } = await import('node:fs');
+	const workerSrc = readFileSync(new URL('./vibeRustWorker.ts', import.meta.url), 'utf8');
+
+	const syncMatch = workerSrc.match(/function syncWin16DisplayCursor[\s\S]*?\n\}/);
+	assert.ok(syncMatch, 'syncWin16DisplayCursor not found in vibeRustWorker.ts');
+	assert.match(syncMatch[0], /pointer\.setRustManagesDisplayDrv\(x\.vibe_sync_win16_display_cursor!\(h\) !== 0\)/);
+	assert.match(syncMatch[0], /pointer\.setRustManagesDisplayDrv\(false\)/);
+
+	const auxMatch = workerSrc.match(/function ps2AuxQueuePending[\s\S]*?\n\}/);
+	assert.ok(auxMatch, 'ps2AuxQueuePending not found in vibeRustWorker.ts');
+	assert.match(auxMatch[0], /vibe_mouse_transport\?\.\(h\) \?\? 0\) === 5/);
+	assert.match(auxMatch[0], /\(x\.vibe_input_state\(h\) >>> 8\) & 0xff\) > 0/);
+
+	const queueMatch = workerSrc.match(/function queueMouseIfNeeded[\s\S]*?\n\}/);
+	assert.ok(queueMatch, 'queueMouseIfNeeded not found in vibeRustWorker.ts');
+	assert.match(queueMatch[0], /const waitForAux = q\.edge && ps2AuxQueuePending\(\);/);
+	assert.match(queueMatch[0], /lastEdgeRunSeq !== guestRunSeq && !waitForAux/);
+
+	const pointerCase = workerSrc.match(/case 'pointer':[\s\S]*?break;/);
+	assert.ok(pointerCase, "case 'pointer' not found in vibeRustWorker.ts");
+	const flushIdx = pointerCase[0].indexOf('flushPendingMouse();');
+	const queueIdx = pointerCase[0].indexOf('queueMouseIfNeeded(');
+	assert.ok(flushIdx > 0 && queueIdx > flushIdx, 'pending hover move must flush before button-edge queueing');
+});

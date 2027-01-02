@@ -7634,6 +7634,87 @@ mod tests {
 	}
 
 	#[test]
+	fn paged_pm32_cross_page_push_pop_tlb_miss_invalidates_cache() {
+		let mut m = setup_paged_machine(1);
+		let write_u32 = |ram: &mut [u8], addr: usize, val: u32| {
+			ram[addr..addr + 4].copy_from_slice(&val.to_le_bytes());
+		};
+		let read_u32 = |ram: &[u8], addr: usize| -> u32 {
+			u32::from_le_bytes([ram[addr], ram[addr + 1], ram[addr + 2], ram[addr + 3]])
+		};
+		// 32-bit non-PAE identity map covering 0x00_0000..0x20_0000, except non-contiguous stack pages:
+		//   P1: VA 0x0002_1000 -> PA 0x0004_0000
+		//   P2: VA 0x0002_0000 -> PA 0x0006_0000
+		// If slow-path mem_write leaked P1's (page, addend) into tlb_cache_w for lin=0x0002_0FFC,
+		// the following `pop eax` would read from PA 0x0003_FFFC (P1_phys - 4) instead of PA 0x0006_0FFC.
+		write_u32(&mut m.board.hw.ram, 0x11_0000, 0x11_1007);
+		for i in 0..512usize {
+			write_u32(&mut m.board.hw.ram, 0x11_1000 + i * 4, ((i as u32) << 12) | 0x7);
+		}
+		write_u32(&mut m.board.hw.ram, 0x11_1000 + 0x20 * 4, 0x0006_0007); // P2
+		write_u32(&mut m.board.hw.ram, 0x11_1000 + 0x21 * 4, 0x0004_0007); // P1
+
+		// Poison the dword immediately before P1's physical frame and initialize P2's top slot.
+		write_u32(&mut m.board.hw.ram, 0x0003_FFFC, 0xBAD0_DEAD);
+		write_u32(&mut m.board.hw.ram, 0x0006_0FFC, 0xFEED_FACE);
+
+		// Warm-up block at 0x2100: populate tlb_w[P1] while keeping tlb_w[P2] and tlb_r[P2] cold.
+		let warmup: [u8; 7] = [
+			0xA3, 0x04, 0x10, 0x02, 0x00, // mov [0x21004], eax
+			0x0F, 0x0B,                   // ud2
+		];
+		m.board.hw.ram[0x2100..0x2100 + warmup.len()].copy_from_slice(&warmup);
+
+		// Target block at 0x2000:
+		//   push 0x1111_2222  (esp 0x21004 -> 0x21000, hits tlb_w[P1], caches P1 in tlb_cache_w)
+		//   push 0x3333_4444  (esp 0x21000 -> 0x20FFC, crosses to P2, misses cold tlb_w[P2])
+		//   pop eax           (reads 0x20FFC reusing the same SSA lin from tlb_cache_w)
+		let code: [u8; 13] = [
+			0x68, 0x22, 0x22, 0x11, 0x11, // push 0x1111_2222
+			0x68, 0x44, 0x44, 0x33, 0x33, // push 0x3333_4444
+			0x58,                         // pop eax
+			0x0F, 0x0B,                   // ud2
+		];
+		m.board.hw.ram[0x2000..0x2000 + code.len()].copy_from_slice(&code);
+
+		let mut cpu = Cpu::new(Mode::Bits32);
+		cpu.sys.cr0 = CR0_PE | CR0_PG;
+		cpu.sys.cr3 = 0x11_0000;
+		cpu.sys.cpl = 0;
+		for s in 0..6 {
+			cpu.seg[s].base = 0;
+			cpu.seg[s].limit = 0xFFFF_FFFF;
+			cpu.seg[s].big = true;
+			cpu.sys.seg_attr[s] = if s == vibe_cpu::CS { 0xC9B } else { 0xC93 };
+		}
+		cpu.gpr[0] = 0xAAAA_5555;
+		cpu.gpr[4] = 0x0002_1004; // esp
+		cpu.rip = 0x2100;
+
+		let p1_idx = ((0x0002_1000u64 >> 12) & TLB_MASK) as usize;
+		let p2_idx = ((0x0002_0000u64 >> 12) & TLB_MASK) as usize;
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let _ = ex.execute(&mut cpu, &mut m.board, 32);
+		assert_eq!(ex.slots[ex.active_slot].tlb_w[p1_idx].tag, 0x0002_1000);
+		assert_eq!(ex.slots[ex.active_slot].tlb_w[p2_idx].tag, u64::MAX);
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[p2_idx].tag, u64::MAX);
+
+		cpu.rip = 0x2000;
+		let _ = ex.execute(&mut cpu, &mut m.board, 32);
+
+		// pop eax must return the value written to P2, never the poison sentinel before P1.
+		assert_eq!(cpu.gpr[0], 0x3333_4444);
+		assert_eq!(cpu.gpr[4], 0x0002_1000);
+		assert_eq!(read_u32(&m.board.hw.ram, 0x0003_FFFC), 0xBAD0_DEAD);
+		assert_eq!(read_u32(&m.board.hw.ram, 0x0004_0000), 0x1111_2222);
+		assert_eq!(read_u32(&m.board.hw.ram, 0x0006_0FFC), 0x3333_4444);
+		// Confirm the P2 access actually took the slow path and populated both SW-TLB entries.
+		assert_eq!(ex.slots[ex.active_slot].tlb_w[p2_idx].tag, 0x0002_0000);
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[p2_idx].tag, 0x0002_0000);
+	}
+
+	#[test]
 	fn check_aot_cache_budget_skips_bloated_and_keeps_small() {
 		let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
 		let dir = std::env::temp_dir().join(format!("vibe-jit-machine-aot-guard-{}-{unique}", std::process::id()));

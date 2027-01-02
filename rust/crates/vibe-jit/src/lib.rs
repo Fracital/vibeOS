@@ -4987,3 +4987,133 @@ mod w14e_tests {
 			.expect("mov ss, cs:[mem] must not leak pm_bb cached Values into real_bb");
 	}
 }
+
+#[cfg(test)]
+mod w24_tlb_cache_tests {
+	use super::*;
+	use std::collections::HashMap;
+
+	fn translate_clif_pm32(code: &[u8]) -> String {
+		unsafe extern "C" fn test_phys_read(ctx: *mut c_void, phys: u64, buf: *mut u8, len: u32) {
+			let mem = unsafe { &*(ctx as *const Vec<u8>) };
+			for i in 0..len as usize {
+				let v = mem.get(phys as usize + i).copied().unwrap_or(0x90);
+				unsafe { *buf.add(i) = v };
+			}
+		}
+		unsafe extern "C" fn test_code_xlate(_ctx: *mut c_void, lin: u64) -> u64 {
+			lin
+		}
+		let mut mem = code.to_vec();
+		mem.resize(mem.len().max(64), 0x90);
+		let mut st = JitState::new(32);
+		st.cr0 = (1u64 << 0) | (1u64 << 31); // CR0_PE | CR0_PG
+		st.rip = 0;
+		st.mem_base = mem.as_mut_ptr();
+		st.mem_size = mem.len() as u64;
+		st.bus_ctx = (&mem as *const Vec<u8>) as *mut c_void;
+		st.phys_read = Some(test_phys_read);
+		st.code_xlate = Some(test_code_xlate);
+		let opts = Options { memory: MemoryModel::Callback, machine: true, link: true, ..Default::default() };
+		let plan = compile::plan(&st, &opts).expect("plan pm32 block");
+		let inp = compile::TrInput::of(&st);
+		let mut flags = settings::builder();
+		flags.set("opt_level", "none").unwrap();
+		flags.set("enable_verifier", "true").unwrap();
+		flags.set("use_colocated_libcalls", "false").unwrap();
+		flags.set("is_pic", "false").unwrap();
+		flags.set("preserve_frame_pointers", "true").unwrap();
+		let isa = cranelift_native::builder().expect("host ISA").finish(settings::Flags::new(flags)).expect("ISA flags");
+		let mut ctx = cranelift_codegen::Context::new();
+		ctx.func.signature = make_tail_sig();
+		let mut fctx = FunctionBuilderContext::new();
+		let mut slots = Vec::new();
+		compile::translate(&mut ctx.func, &mut fctx, isa.frontend_config(), &plan, &inp, &opts, &mut slots);
+		ctx.func.display().to_string()
+	}
+
+	fn assert_all_slow_paths_invalidated(clif: &str, expected_page_slots: &[usize], expected_page: u64) {
+		let mut consts: HashMap<String, u64> = HashMap::new();
+		for line in clif.lines() {
+			let t = line.trim();
+			if let Some((lhs, rhs)) = t.split_once(" = iconst.i64 ") {
+				let clean = rhs.replace('_', "");
+				let val = if let Some(h) = clean.strip_prefix("0x") {
+					u64::from_str_radix(h, 16).ok()
+				} else {
+					clean.parse::<u64>().ok()
+				};
+				if let Some(v) = val {
+					consts.insert(lhs.to_string(), v);
+				}
+			}
+		}
+		let mut in_slow = false;
+		let mut found = 0usize;
+		for line in clif.lines() {
+			let t = line.trim();
+			if t.contains("call_indirect ") {
+				in_slow = true;
+				continue;
+			}
+			if in_slow && t.starts_with("jump ") {
+				let page_slot = *expected_page_slots
+					.get(found)
+					.unwrap_or_else(|| panic!("unexpected extra slow path #{found} in CLIF:\n{clif}"));
+				let (open, close) = (t.find('(').expect("jump args open"), t.rfind(')').expect("jump args close"));
+				let args: Vec<&str> = t[open + 1..close].split(',').map(str::trim).collect();
+				assert!(
+					args.len() >= page_slot + 2,
+					"expected (page, addend) at slots {page_slot}..={} in slow jump: {t}",
+					page_slot + 1
+				);
+				let page = consts.get(args[page_slot]).copied();
+				let addend = consts.get(args[page_slot + 1]).copied();
+				assert_eq!(
+					(page, addend),
+					(Some(expected_page), Some(0)),
+					"slow path {found} leaked cached (page, addend) in CLIF:\n{clif}"
+				);
+				found += 1;
+				in_slow = false;
+			}
+		}
+		assert_eq!(found, expected_page_slots.len(), "unexpected slow-path count in CLIF:\n{clif}");
+	}
+
+	#[test]
+	fn cross_page_mem_read_and_write_slow_paths_invalidate_tlb_cache() {
+		const INVALID_TLB_PAGE_32: u64 = 0x0000_0001_0000_0001;
+
+		// mem_write + mem_read (push; push; pop sharing BaseTag::Reg(RSP)):
+		// every slow path (including the cached cross-page second push and pop) must jump
+		// to `done` with (INVALID_TLB_PAGE_32, 0), never the previous page's (page, addend).
+		// Explicit `done` param layout: mem_write=(page, addend), mem_read=(val, page, addend).
+		let stack_code: [u8; 13] = [
+			0x68, 0x22, 0x22, 0x11, 0x11, // push 0x1111_2222
+			0x68, 0x44, 0x44, 0x33, 0x33, // push 0x3333_4444
+			0x58,                         // pop eax
+			0x0F, 0x0B,                   // ud2
+		];
+		assert_all_slow_paths_invalidated(&translate_clif_pm32(&stack_code), &[0, 0, 1], INVALID_TLB_PAGE_32);
+
+		// mem_read (mov eax, [ebx]; mov ecx, [ebx + 0x1000] sharing BaseTag::Reg(RBX)):
+		// second read misses cache and must invalidate (page, addend) on its slow path.
+		let read_code: [u8; 10] = [
+			0x8B, 0x03,                         // mov eax, [ebx]
+			0x8B, 0x8B, 0x00, 0x10, 0x00, 0x00, // mov ecx, [ebx + 0x1000]
+			0x0F, 0x0B,                         // ud2
+		];
+		assert_all_slow_paths_invalidated(&translate_clif_pm32(&read_code), &[1, 1], INVALID_TLB_PAGE_32);
+
+		// mem_read_qwords=(lo, hi, page, addend) and mem_write_block=(page, addend).
+		let block_code: [u8; 26] = [
+			0xF3, 0x0F, 0x6F, 0x03,                         // movdqu xmm0, [ebx]
+			0xF3, 0x0F, 0x6F, 0x8B, 0x00, 0x10, 0x00, 0x00, // movdqu xmm1, [ebx + 0x1000]
+			0xF3, 0x0F, 0x7F, 0x03,                         // movdqu [ebx], xmm0
+			0xF3, 0x0F, 0x7F, 0x8B, 0x00, 0x10, 0x00, 0x00, // movdqu [ebx + 0x1000], xmm1
+			0x0F, 0x0B,                                     // ud2
+		];
+		assert_all_slow_paths_invalidated(&translate_clif_pm32(&block_code), &[2, 2, 0, 0], INVALID_TLB_PAGE_32);
+	}
+}

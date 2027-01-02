@@ -477,14 +477,15 @@ export function computeGuestCanvasFit(
  * Returns true when the guest OS has a dynamic display mode-set path (VMMDev / Bochs VBE
  * Guest Additions, e.g. Win NT 4.0, XP+, Linux, or live Win3.1 SVGA256 resize) that can
  * change its own framebuffer resolution on requestGuestResize. Fixed-resolution guests (Windows
- * 1.01, Win 95/98/ME, NT 3.x, Win 2000 4bpp VGA, tinyvista, ReactOS) stay at their VGA/SVGA
- * resolution and scale smoothly via 'fit' when the user resizes or maximizes the vibeBox window.
+ * 1.01, Win 95/98/ME, NT 3.x, Win 2000 4bpp VGA, tinyvista, tiny7, ReactOS) stay at their
+ * VGA/SVGA resolution and scale smoothly via 'fit' when the user resizes or maximizes the
+ * vibeBox window.
  */
 export function guestSupportsDynamicResize(osFamily: string, presetKey?: string): boolean {
 	if (osFamily === 'win95' || osFamily === 'win98' || osFamily === 'reactos') {
 		return false;
 	}
-	if (presetKey && /wince|winnt3|win2k|winxp-x64|win101|win30|win95|win98|winme|tinyvista|reactos/i.test(presetKey)) {
+	if (presetKey && /wince|winnt3|win2k|winxp-x64|win101|win30|win95|win98|winme|tinyvista|tiny7|reactos/i.test(presetKey)) {
 		return false;
 	}
 	return true;
