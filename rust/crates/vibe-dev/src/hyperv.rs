@@ -409,6 +409,17 @@ impl HvRefTscPage {
 		}
 	}
 
+	/// Recalibrates `tsc_freq_hz`/`tsc_scale` while adjusting `tsc_offset` so
+	/// `reference_time_100ns(current_tsc)` stays continuous instead of jumping backward.
+	pub fn recalibrate_preserving_time(&mut self, tsc_freq_hz: f64, current_tsc: u64, ram: Option<&mut [u8]>) {
+		let old_ref = self.reference_time_100ns(current_tsc);
+		let hz = tsc_freq_hz.floor().max(10_000_001.0);
+		let new_scale = Self::compute_tsc_scale(hz);
+		let new_scaled = ((current_tsc as u128 * new_scale as u128) >> 64) as u64 as i64;
+		let new_offset = old_ref.wrapping_sub(new_scaled);
+		self.recalibrate(hz, Some(new_offset), ram);
+	}
+
 	pub fn invalidate(&mut self, ram: Option<&mut [u8]>) {
 		self.tsc_sequence = 0;
 		if let (true, Some(ram)) = (self.enabled, ram) {
@@ -870,5 +881,22 @@ mod tests {
 			assert_eq!(rt.tsc_freq_hz, hz as f64);
 			assert_eq!(rt.tsc_scale, HvRefTscPage::compute_tsc_scale(hz as f64));
 		}
+	}
+
+	#[test]
+	fn recalibrate_preserving_time_keeps_reference_continuous_on_freq_increase() {
+		let mut rt = HvRefTscPage::new(DEFAULT_HV_TSC_FREQ_HZ as f64, 123_456);
+		rt.enabled = true;
+		rt.gpa = 0x1000;
+		let mut ram = vec![0u8; 0x4000];
+		let current_tsc = 8_589_000_000_000u64;
+		let before = rt.reference_time_100ns(current_tsc);
+
+		rt.recalibrate_preserving_time(3_459_000_000.0, current_tsc, Some(&mut ram));
+		let after = rt.reference_time_100ns(current_tsc);
+		assert_eq!(after, before);
+		assert_eq!(rt.tsc_freq_hz, 3_459_000_000.0);
+		assert_eq!(rt.tsc_scale, HvRefTscPage::compute_tsc_scale(3_459_000_000.0));
+		assert!(rt.reference_time_100ns(current_tsc + 10_000) >= before);
 	}
 }

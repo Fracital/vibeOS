@@ -240,3 +240,27 @@ test('GuestDisplayResizer defers svga.setPreferredDisplaySize while ChangeDispla
 	assert.deepEqual(svga.getPreferredDisplaySize(), { width: 816, height: 612 });
 	assert.equal(resizer.pending.needsModePatch, false);
 });
+
+test('NT 4.0 applyDynamicModePatches skips active DEVMODEW mutated to curSvga', () => {
+	const { ram, dmAddrs } = buildNt4VbempRam();
+	const cache = scanGuestDynamicModes(ram, SVGA_LFB_BASE);
+	// Match winnt4 state after Resize #1 (912x684) and Resize #2 (816x612):
+	// slot 0 owns dmAddrs[0] and dmAddrs[1], win32k.sys mutated dmAddrs[0] in place
+	// to active curSvga (816x612), while dmAddrs[1] still holds 912x684.
+	cache.nt4SlotParity = 0;
+	cache.nt4DmSlot[0] = dmAddrs[0];
+	cache.nt4DmExtra[0] = [dmAddrs[1]];
+	w32(ram, dmAddrs[0] + 172, 816);
+	w32(ram, dmAddrs[0] + 176, 612);
+	w32(ram, dmAddrs[1] + 172, 912);
+	w32(ram, dmAddrs[1] + 176, 684);
+
+	applyDynamicModePatches(ram, cache, 1280, 720, 16 << 20, [816, 612]);
+
+	// Active DEVMODEW matching curSvga must remain 816x612 so ChangeDisplaySettings
+	// does not treat 1280x720 as Requested == Current (no-op).
+	assert.equal(r32(ram, dmAddrs[0] + 172), 816);
+	assert.equal(r32(ram, dmAddrs[0] + 176), 612);
+	assert.equal(r32(ram, dmAddrs[1] + 172), 1280);
+	assert.equal(r32(ram, dmAddrs[1] + 176), 720);
+});

@@ -3250,6 +3250,56 @@ fn load_cold_boot_payload(
 	Ok((boot_drive, 0x0000, 0x7C00, 0x7C00, sector))
 }
 
+/// Summary of IDE drive 0 state found in a snapshot when no primary HDD (`0x80`) is attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MissingPrimaryHddWarning {
+	pub cow_sectors: usize,
+	pub device_dirty_sectors: usize,
+	pub has_drive0_geometry: bool,
+}
+
+impl MissingPrimaryHddWarning {
+	pub fn format_message(&self) -> String {
+		format!(
+			"[vibebox] WARNING: snapshot has IDE drive 0 state (deviceDirtySectors={}, cowSectors={}, geometry={}) but no primary HDD (0x80) is attached; dirty sector overlays and ide.attach_drive(0) were skipped. Pass --vext <path|url> (or --disk 0=<path>) or invoke the preset name to avoid a guest BSOD.",
+			self.device_dirty_sectors, self.cow_sectors, self.has_drive0_geometry
+		)
+	}
+}
+
+/// Detects when a VDS1 snapshot carries IDE drive 0 dirty sectors or CHS geometry
+/// while no primary HDD (`0x80`) is present in `disks`.
+pub fn detect_missing_primary_hdd(
+	meta: &Value,
+	pre_drives: Option<&[snapshot::ParsedIdeDrive]>,
+	has_primary_hdd: bool,
+) -> Option<MissingPrimaryHddWarning> {
+	if has_primary_hdd {
+		return None;
+	}
+	let drive0 = meta["ide"]["drives"].get(0).filter(|v| v.is_object());
+	let (meta_cow, meta_dirty) = drive0.map_or((0, 0), |d0| {
+		(
+			d0["cowSectors"].as_array().map_or(0, Vec::len),
+			d0["deviceDirtySectors"].as_array().map_or(0, Vec::len),
+		)
+	});
+	let (pre_cow, pre_dirty) = pre_drives
+		.and_then(|d| d.first())
+		.map_or((0, 0), |pd| (pd.cow.len(), pd.device_dirty.len()));
+	let cow_sectors = pre_cow.max(meta_cow);
+	let device_dirty_sectors = pre_dirty.max(meta_dirty);
+	let has_drive0_geometry = drive0.is_some_and(|d0| {
+		num(d0, "currentCylinders") > 0
+			&& num(d0, "currentHeads") > 0
+			&& num(d0, "currentSpt") > 0
+	});
+	if cow_sectors == 0 && device_dirty_sectors == 0 && !has_drive0_geometry {
+		return None;
+	}
+	Some(MissingPrimaryHddWarning { cow_sectors, device_dirty_sectors, has_drive0_geometry })
+}
+
 impl Machine {
 	/// Reboots the guest from cold while preserving all attached disks (including dirty overlay
 	/// sectors written before reset), PCI device configuration, BIOS/VGA/ACPI ROM regions,
@@ -3873,6 +3923,10 @@ impl Machine {
 		let mut bios = Bios::default();
 		bios.import_state(&meta["bios"]);
 		let mut disks: HashMap<u8, Disk> = cfg.disks.into_iter().collect();
+		#[cfg(not(target_arch = "wasm32"))]
+		if let Some(warn) = detect_missing_primary_hdd(meta, snap.ide_drives.as_deref(), disks.contains_key(&0x80)) {
+			eprintln!("{}", warn.format_message());
+		}
 		if let Some(extra) = meta["bios"]["extraDiskDirtySectors"].as_array() {
 			for e in extra {
 				let d = num(e, "drive") as u8;
@@ -4092,7 +4146,11 @@ impl Machine {
 				);
 			}
 			if hv_ref_tsc.enabled {
-				hv_ref_tsc.recalibrate(target_ref_hz, None, Some(&mut ram));
+				if bsp_cycles > 0 {
+					hv_ref_tsc.recalibrate_preserving_time(target_ref_hz, bsp_cycles, Some(&mut ram));
+				} else {
+					hv_ref_tsc.recalibrate(target_ref_hz, None, Some(&mut ram));
+				}
 			} else {
 				hv_ref_tsc.tsc_freq_hz = target_ref_hz;
 				hv_ref_tsc.tsc_scale = expected_scale;
@@ -4517,7 +4575,12 @@ impl Machine {
 			|| self.board.hw.hv_ref_tsc.tsc_scale.abs_diff(expected_scale) > 1
 		{
 			if self.board.hw.hv_ref_tsc.enabled {
-				self.board.hw.hv_ref_tsc.recalibrate(target_ref_hz, None, Some(&mut self.board.hw.ram));
+				let cur_tsc = effective_tsc(&self.cpu);
+				if cur_tsc > 0 {
+					self.board.hw.hv_ref_tsc.recalibrate_preserving_time(target_ref_hz, cur_tsc, Some(&mut self.board.hw.ram));
+				} else {
+					self.board.hw.hv_ref_tsc.recalibrate(target_ref_hz, None, Some(&mut self.board.hw.ram));
+				}
 			} else {
 				self.board.hw.hv_ref_tsc.tsc_freq_hz = target_ref_hz;
 				self.board.hw.hv_ref_tsc.tsc_scale = expected_scale;
@@ -5180,7 +5243,10 @@ impl Machine {
 				if !self.ap_is_runnable(i) {
 					continue;
 				}
-				let ap_eff = base_eff_tsc.max(effective_tsc(&self.ap_cpus[i]));
+				// Advance each AP to round_max_tsc (not base_eff_tsc) so sequentially
+				// executed vCPUs never observe TSC go backwards within the same SMP round
+				// (which triggers MILERR_QPC_TIME_WENT_BACKWARD 0x8898009b in Windows DWM).
+				let ap_eff = round_max_tsc.max(effective_tsc(&self.ap_cpus[i]));
 				set_effective_tsc(&mut self.ap_cpus[i], ap_eff);
 				let ap_done = self.run_ap_slice(i, slice, &mut ex);
 				let after_eff = effective_tsc(&self.ap_cpus[i]);
@@ -5203,7 +5269,10 @@ impl Machine {
 			for ap in &mut self.ap_cpus {
 				set_effective_tsc(ap, round_max_tsc);
 			}
-			self.record_tsc_icount(base_eff_tsc, round_max_tsc, max_vcpu_done);
+			// Because APs chain from round_max_tsc, the round TSC advance equals
+			// round_instrs (not max_vcpu_done); pass round_instrs so tsc_icount_debt
+			// absorbs all retired instructions without resetting to 0.
+			self.record_tsc_icount(base_eff_tsc, round_max_tsc, round_instrs);
 			self.apply_ap_pending();
 
 			total_done += round_instrs;
@@ -5211,9 +5280,9 @@ impl Machine {
 			if advance_virtual_devices {
 				let time_cycles = max_vcpu_done.max(1);
 				self.advance_all_tsc_ns_net(time_cycles * 10);
-				self.board.hw.current_tsc = effective_tsc(&self.cpu);
 				self.board.hw.advance_devices(time_cycles * 10, time_cycles as f64);
 			}
+			self.board.hw.current_tsc = effective_tsc(&self.cpu);
 			self.sync_warp_tsc();
 			if let Some(t) = t_dev {
 				self.perf_breakdown.device_tick_ns = self.perf_breakdown.device_tick_ns.saturating_add(t.elapsed().as_nanos() as u64);
@@ -8805,5 +8874,155 @@ mod tests {
 		let muted = m.mix_audio_samples(2, 48_000.0);
 		assert!(muted.iter().all(|&s| s.abs() < 1e-6), "muted output should be silent: {muted:?}");
 		assert_eq!(m.board.hw.usb_tablet.audio().buffered_samples(), 0);
+	}
+
+	#[test]
+	fn detect_missing_primary_hdd_warns_for_meta_preloaded_and_geometry() {
+		let empty_meta = serde_json::json!({ "ide": { "drives": [null] } });
+		assert_eq!(detect_missing_primary_hdd(&empty_meta, None, false), None);
+
+		let zero_meta = serde_json::json!({
+			"ide": {
+				"drives": [{
+					"currentCylinders": 0,
+					"currentHeads": 0,
+					"currentSpt": 0,
+					"cowSectors": [],
+					"deviceDirtySectors": []
+				}]
+			}
+		});
+		assert_eq!(detect_missing_primary_hdd(&zero_meta, None, false), None);
+
+		// Non-streamed JSON path: dirty sectors directly in meta.
+		let meta_with_dirty = serde_json::json!({
+			"ide": {
+				"drives": [{
+					"currentCylinders": 16383,
+					"currentHeads": 16,
+					"currentSpt": 63,
+					"cowSectors": [{ "lba": 1, "dataB64": "" }],
+					"deviceDirtySectors": [
+						{ "lba": 2, "dataB64": "" },
+						{ "lba": 3, "dataB64": "" }
+					]
+				}]
+			}
+		});
+		assert_eq!(detect_missing_primary_hdd(&meta_with_dirty, None, true), None);
+		let warn = detect_missing_primary_hdd(&meta_with_dirty, None, false).expect("expected warning");
+		assert_eq!(
+			warn,
+			MissingPrimaryHddWarning {
+				cow_sectors: 1,
+				device_dirty_sectors: 2,
+				has_drive0_geometry: true,
+			}
+		);
+		let msg = warn.format_message();
+		assert!(msg.contains("deviceDirtySectors=2"), "msg: {msg}");
+		assert!(msg.contains("cowSectors=1"), "msg: {msg}");
+		assert!(msg.contains("--vext <path|url>"), "msg: {msg}");
+		assert!(msg.contains("preset name"), "msg: {msg}");
+		assert!(msg.is_ascii(), "warning must use plain ASCII: {msg}");
+
+		// Streamed path (parse_meta_fast clears JSON arrays and fills snap.ide_drives).
+		let streamed_meta = serde_json::json!({
+			"ide": {
+				"drives": [{
+					"currentCylinders": 1000,
+					"currentHeads": 16,
+					"currentSpt": 63,
+					"cowSectors": [],
+					"deviceDirtySectors": []
+				}]
+			}
+		});
+		let pre = vec![snapshot::ParsedIdeDrive {
+			cow: Vec::new(),
+			device_dirty: vec![snapshot::ParsedSector {
+				lba: 0,
+				data: snapshot::SectorPayload::Fixed([0u8; 512]),
+			}],
+		}];
+		let streamed_warn =
+			detect_missing_primary_hdd(&streamed_meta, Some(&pre), false).expect("expected streamed warning");
+		assert_eq!(
+			streamed_warn,
+			MissingPrimaryHddWarning {
+				cow_sectors: 0,
+				device_dirty_sectors: 1,
+				has_drive0_geometry: true,
+			}
+		);
+
+		// Geometry-only drive 0 metadata still warns when 0x80 is absent.
+		let geom_only_warn = detect_missing_primary_hdd(&streamed_meta, None, false).expect("expected geom warning");
+		assert_eq!(
+			geom_only_warn,
+			MissingPrimaryHddWarning {
+				cow_sectors: 0,
+				device_dirty_sectors: 0,
+				has_drive0_geometry: true,
+			}
+		);
+	}
+
+	#[test]
+	fn smp_round_chains_ap_tsc_monotonically_from_bsp() {
+		let mut mbr = vec![0u8; 512 * 16];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let hd0 = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_cpu_count(2)
+				.with_disk(0x80, hd0),
+		)
+		.expect("cold boot 2-vCPU");
+
+		// BSP at 0x0000_7000: 16 NOPs; RDTSC; MOV [0x9000], EAX; HLT
+		let bsp_base = 0x7000usize;
+		let mut bsp_code = vec![0x90u8; 16];
+		// 0F 31 = RDTSC; 66 A3 00 90 = mov word [0x9000], eax? No, use 32-bit addr/op prefix:
+		// 66 67 A3 00 90 00 00 = mov dword [0x9000], eax; F4 = hlt
+		bsp_code.extend_from_slice(&[0x0F, 0x31, 0x66, 0x67, 0xA3, 0x00, 0x90, 0x00, 0x00, 0xF4]);
+		m.board.hw.ram[bsp_base..bsp_base + bsp_code.len()].copy_from_slice(&bsp_code);
+		m.cpu.seg[CS].selector = 0;
+		m.cpu.seg[CS].base = 0;
+		m.cpu.seg[CS].limit = 0xFFFF;
+		m.cpu.seg[DS].selector = 0;
+		m.cpu.seg[DS].base = 0;
+		m.cpu.seg[DS].limit = 0xFFFF;
+		m.cpu.rip = bsp_base as u64;
+		m.cpu.rflags = 0x202;
+		m.cpu.sys.halted = false;
+		m.cpu.sys.tsc = 1_000_000;
+		m.cpu.sys.icount = 0;
+
+		// AP 0 at 0x0000_8000: RDTSC; MOV dword [0x9004], EAX; HLT
+		let ap_code = [0x0F, 0x31, 0x66, 0x67, 0xA3, 0x04, 0x90, 0x00, 0x00, 0xF4];
+		m.board.hw.ram[0x8000..0x8000 + ap_code.len()].copy_from_slice(&ap_code);
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x310, 1 << 24);
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x300, (APIC_DELIVERY_INIT as u32) << 8);
+		m.board.hw.service();
+		m.apply_ap_pending();
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x310, 1 << 24);
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x300, ((APIC_DELIVERY_SIPI as u32) << 8) | 0x08);
+		m.board.hw.service();
+		m.apply_ap_pending();
+		m.ap_cpus[0].seg[DS].base = 0;
+		m.ap_cpus[0].seg[DS].limit = 0xFFFF;
+
+		let _ = m.run_slice_smp_mode(4096, false);
+		let bsp_tsc = u32::from_le_bytes(m.board.hw.ram[0x9000..0x9004].try_into().unwrap());
+		let ap_tsc = u32::from_le_bytes(m.board.hw.ram[0x9004..0x9008].try_into().unwrap());
+		assert!(bsp_tsc >= 1_000_016, "unexpected BSP RDTSC: {bsp_tsc}");
+		assert!(
+			ap_tsc >= bsp_tsc,
+			"AP RDTSC ({ap_tsc}) must never rewind below BSP RDTSC ({bsp_tsc}) within the same SMP round"
+		);
 	}
 }

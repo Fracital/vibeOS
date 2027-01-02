@@ -1443,6 +1443,7 @@ export function applyDynamicModePatches(
 	width: number,
 	height: number,
 	vramCap: number,
+	curSvga: [number, number] | null = null,
 ): number {
 	let count = 0;
 	const cap = Math.max(vramCap, 0x20_0000);
@@ -1502,13 +1503,15 @@ export function applyDynamicModePatches(
 		wr16(ram, miPa + 0x32, pitch);
 		count++;
 		const primaryDm = cache.nt4DmSlot[idx];
-		if (primaryDm >= 0 && isFramebufDevmode(ram, primaryDm, 32)) {
+		const dmMatchesCurSvga = (pa: number): boolean =>
+			curSvga !== null && rd32(ram, pa + 172) === curSvga[0] && rd32(ram, pa + 176) === curSvga[1];
+		if (primaryDm >= 0 && isFramebufDevmode(ram, primaryDm, 32) && !dmMatchesCurSvga(primaryDm)) {
 			wr32(ram, primaryDm + 172, width);
 			wr32(ram, primaryDm + 176, height);
 			count++;
 		}
 		for (const dmPa of cache.nt4DmExtra[idx]) {
-			if (dmPa >= 0 && isFramebufDevmode(ram, dmPa, 32)) {
+			if (dmPa >= 0 && isFramebufDevmode(ram, dmPa, 32) && !dmMatchesCurSvga(dmPa)) {
 				wr32(ram, dmPa + 172, width);
 				wr32(ram, dmPa + 176, height);
 				count++;
@@ -1658,7 +1661,7 @@ export class GuestDisplayResizer {
 			mode !== null && mode.width > 0 && mode.height > 0 ? [mode.width, mode.height] : null;
 		updateNt4DmSlots(ram, this.modeCache, curSvga);
 
-		return applyDynamicModePatches(ram, this.modeCache, width, height, vramCap);
+		return applyDynamicModePatches(ram, this.modeCache, width, height, vramCap, curSvga);
 	}
 
 	poll(machine: VibeDosMachine, executed: number): void {
