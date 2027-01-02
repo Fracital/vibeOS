@@ -204,6 +204,7 @@ fn run_rm_machine(
 	st.phys_read = Some(pr);
 	st.probe = Some(probe);
 	st.hle_cb = Some(noop_hle);
+	st.irq_pending = 0;
 	st.budget = 100;
 	let mut jit = Jit::new(Options {
 		memory: MemoryModel::Callback,
@@ -491,8 +492,8 @@ mod executor_cold_fast_path {
 		cpu_jit.gpr[0] = 0x10_0000;
 		cpu_ref.rip = 0x11_2000;
 		cpu_ref.gpr[0] = 0x10_0000;
-		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), None);
-		let _ = cpu_jit.run_step(&mut m.board);
+		// MOV CR3 runs in-JIT via CB_SWAP_CR3 (sets cr3_dirty=1 and exits with code 2 after 1 insn).
+		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), Some(1));
 		let _ = cpu_ref.run_step(&mut m_ref.board);
 
 		// Return to CPL=3: usermode slot must have been invalidated by MOV CR3!
@@ -512,8 +513,7 @@ mod executor_cold_fast_path {
 		cpu_jit.gpr[0] = 0x10_4000;
 		cpu_ref.rip = 0x11_2000;
 		cpu_ref.gpr[0] = 0x10_4000;
-		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), None);
-		let _ = cpu_jit.run_step(&mut m.board);
+		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), Some(1));
 		let _ = cpu_ref.run_step(&mut m_ref.board);
 
 		m.board.hw.ram[pte_addr..pte_addr + 8].copy_from_slice(&(0x14_0000u64 | 0x7).to_le_bytes());
@@ -523,8 +523,7 @@ mod executor_cold_fast_path {
 		cpu_jit.gpr[0] = 0x10_0000;
 		cpu_ref.rip = 0x11_2000;
 		cpu_ref.gpr[0] = 0x10_0000;
-		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), None);
-		let _ = cpu_jit.run_step(&mut m.board);
+		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), Some(1));
 		let _ = cpu_ref.run_step(&mut m_ref.board);
 
 		set_cpl(&mut cpu_jit, 3);

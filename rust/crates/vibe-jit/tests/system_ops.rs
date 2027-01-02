@@ -528,12 +528,24 @@ fn cpl0_in8_out8_imm_and_dx_callbacks() {
 fn mov_cr3_mode32_machine_and_supports() {
 	assert!(vibe_jit::supports(&[0x0F, 0x22, 0xD8], 32, false));
 	assert!(vibe_jit::supports(&[0x0F, 0x22, 0xD8], 64, false));
-	assert!(!vibe_jit::supports(&[0x0F, 0x22, 0xD8], 16, false));
+	// Wave 14p enabled 16-bit MOV CR3, r32 in machine mode (bootmgr thunk 0x20000:0x8ac).
+	assert!(vibe_jit::supports(&[0x0F, 0x22, 0xD8], 16, false));
 
 	// mov cr3, eax; nop
 	let code = [0x0F, 0x22, 0xD8, 0x90];
-	let mut mem = vec![0u8; 0x10000];
+	let mut mem = Box::new(vec![0u8; 0x10000]);
 	mem[0x1000..0x1000 + code.len()].copy_from_slice(&code);
+
+	unsafe extern "C" fn xl(_ctx: *mut core::ffi::c_void, lin: u64) -> u64 {
+		lin
+	}
+	unsafe extern "C" fn pr(ctx: *mut core::ffi::c_void, phys: u64, buf: *mut u8, len: u32) {
+		let m = unsafe { &*(ctx as *const Vec<u8>) };
+		let a = phys as usize;
+		if let Some(src) = a.checked_add(len as usize).and_then(|e| m.get(a..e)) {
+			unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), buf, len as usize) };
+		}
+	}
 
 	let mut st = JitState::new(32);
 	st.rip = 0x1000;
@@ -543,6 +555,9 @@ fn mov_cr3_mode32_machine_and_supports() {
 	st.gpr[0] = 0xFFFF_FFFF_00A0_B000; // stale upper 32 bits must be masked in mode 32
 	st.mem_base = mem.as_mut_ptr();
 	st.mem_size = mem.len() as u64;
+	st.bus_ctx = &mut *mem as *mut Vec<u8> as *mut core::ffi::c_void;
+	st.code_xlate = Some(xl);
+	st.phys_read = Some(pr);
 	st.budget = 64;
 	let mut jit = Jit::new(Options { memory: MemoryModel::Flat, machine: true, ..Options::default() });
 	assert_eq!(jit.run(&mut st), Exit::Budget);

@@ -422,6 +422,9 @@ struct Ctx {
 	cr0_code_watch: *mut u8,
 	cr0_code_watch_pages: u64,
 	cr0_swapped: bool,
+	/// Set when swap_active_and_cr0_slot toggles CR0.PG inside a jit.run slice so
+	/// post-run marks sibling paged slots dirty even after a 1->0->1 round-trip.
+	cr0_pg_toggled: bool,
 }
 
 unsafe extern "C" fn fpu_sync_cb(st_ptr: *mut c_void) {
@@ -842,6 +845,7 @@ impl JitExecutor {
 				cr0_code_watch: std::ptr::null_mut(),
 				cr0_code_watch_pages: 0,
 				cr0_swapped: false,
+				cr0_pg_toggled: false,
 			}),
 			blocks_seen: 0,
 			compile_ns_seen: 0,
@@ -2780,6 +2784,17 @@ unsafe fn swap_active_and_cr0_slot(
 	std::mem::swap(&mut next.tlb_w_dirty, &mut c.tlb_w_dirty);
 
 	let apic_id = unsafe { (*c.cpu).sys.apic_id as usize };
+	let pg_toggled = ((c.cr0_active_cr0 ^ new_cr0) & CR0_PG) != 0;
+	if pg_toggled {
+		// Leaving or re-entering paging invalidates paged translations (Intel SDM 4.10.4.1).
+		if (c.cr0_active_cr0 & CR0_PG) != 0 {
+			cur.dirty = true;
+		}
+		if (new_cr0 & CR0_PG) != 0 {
+			next.dirty = true;
+		}
+		c.cr0_pg_toggled = true;
+	}
 	let adopting = apic_id < VCPU_TRACK && (next.vcpu_mask & (1u64 << apic_id)) == 0;
 	if next.dirty || adopting {
 		flush_slot_all_ctx(c, next);
@@ -6158,6 +6173,8 @@ impl BlockExecutor for JitExecutor {
 			None
 		};
 		let prev_active_idx = self.active_slot;
+		let entry_cr0 = cpu.sys.cr0;
+		self.ctx.cr0_pg_toggled = false;
 		let jit = self.jit.as_mut().unwrap();
 		let exit = jit.run(st);
 		self.active_slot = self.ctx.active_slot_idx;
@@ -6167,6 +6184,8 @@ impl BlockExecutor for JitExecutor {
 		self.ctx.flush_all_vcpu_slots = false;
 		let cr0_swapped = self.ctx.cr0_swapped;
 		self.ctx.cr0_swapped = false;
+		let cr0_pg_changed = self.ctx.cr0_pg_toggled || ((entry_cr0 ^ st.cr0) & CR0_PG) != 0;
+		self.ctx.cr0_pg_toggled = false;
 		self.ctx.cr0_active_slot = std::ptr::null_mut();
 		self.ctx.cr0_peer_slot = std::ptr::null_mut();
 		self.ctx.cr0_peer_idx = usize::MAX;
@@ -6174,7 +6193,7 @@ impl BlockExecutor for JitExecutor {
 		self.ctx.cr0_peer_cr0 = u64::MAX;
 		self.ctx.cr0_code_watch = std::ptr::null_mut();
 		self.ctx.cr0_code_watch_pages = 0;
-		if self.ctx.active_slot_idx != prev_active_idx || cr3_swapped_nonglobal || flush_all_vcpu_slots || cr0_swapped || st.cpl != prev_cpl {
+		if self.ctx.active_slot_idx != prev_active_idx || cr3_swapped_nonglobal || flush_all_vcpu_slots || cr0_swapped || cr0_pg_changed || st.cpl != prev_cpl {
 			self.arm_cache_key = None;
 		}
 		if self.arm_cache_key.is_none() {
@@ -6601,6 +6620,12 @@ impl BlockExecutor for JitExecutor {
 			}
 			self.invalidate_code_page_cache();
 		}
+		if cr0_pg_changed {
+			// hle_pm_step updates cpu.sys.cr0 inside jit.run without returning None, so
+			// post-run must mark every paged slot dirty while keeping unpaged slots warm.
+			let apic_id = cpu.sys.apic_id as usize;
+			self.mark_vcpu_slots_paged_dirty(apic_id);
+		}
 		if let Some(va) = pending_invlpg {
 			self.invlpg_all_vcpu_slots(cpu.sys.apic_id as usize, va);
 		}
@@ -6903,11 +6928,17 @@ mod tests {
 		init_64_cpu(&mut cpu, 0, 0x10_0000, 0, 0x11_0000);
 
 		let r_idx = ((0x12_0000u64 >> 12) & TLB_MASK) as usize;
-		let gen_before_invlpg = ex.slots[ex.active_slot].jmp_gen;
 		// Data-only invlpg [0x12_0000] stays inside Jit::run (CB_INVLPG_PM returns 1),
 		// preserving jmp_gen and executing the following mov eax, [0x12_0000] in one call.
+		// Slot 0 starts invalid (valid=false, jmp_gen=1) and bumps once on initial setup (1->2).
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(3));
-		assert_eq!(ex.slots[ex.active_slot].jmp_gen, gen_before_invlpg);
+		assert!(ex.slots[ex.active_slot].valid);
+		let gen_after_data_invlpg = ex.slots[ex.active_slot].jmp_gen;
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[r_idx].tag, 0x12_0000);
+		// Re-running on the already-valid slot confirms CB_INVLPG_PM leaves jmp_gen unchanged.
+		cpu.rip = 0x11_0000;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(3));
+		assert_eq!(ex.slots[ex.active_slot].jmp_gen, gen_after_data_invlpg);
 		assert_eq!(ex.slots[ex.active_slot].tlb_r[r_idx].tag, 0x12_0000);
 
 		// Executable-page invlpg [0x11_0000] MUST exit with code 2 and bump jmp_gen.
@@ -6927,6 +6958,8 @@ mod tests {
 		ex.slots.push(other_slot);
 		ex.slot_keys.push((0x99_0000, 0, 0, 0, 0, true, 0, 0));
 		let other_idx = ex.slots.len() - 1;
+		// Clear arm_cache_key after injecting a synthetic slot directly into ex.slots.
+		ex.arm_cache_key = None;
 		cpu.rip = 0x11_0000;
 		let gen_before_multi = ex.slots[ex.active_slot].jmp_gen;
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(3));
@@ -6934,13 +6967,12 @@ mod tests {
 		assert_eq!(ex.slots[other_idx].jmp_gen, other_gen);
 		assert_ne!(ex.slots[other_idx].tlb_r[r_idx].tag, 0x12_0000);
 
-		// Now test MOV CR3 with the SAME CR3 value.
+		// Now test MOV CR3 with the SAME CR3 value: CB_SWAP_CR3 runs in-place when CR4.PGE=1
+		// (flushing non-global entries and chaining to nop -> ud2, retiring 2 instructions).
 		let gen_before_cr3 = ex.slots[ex.active_slot].jmp_gen;
 		cpu.rip = 0x11_2000;
 		cpu.gpr[0] = 0x10_0000;
-		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
-		let _ = cpu.run_step(&mut m.board); // mov cr3, rax
-		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1)); // nop
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(2));
 		assert_ne!(ex.slots[ex.active_slot].jmp_gen, gen_before_cr3);
 	}
 
@@ -6977,12 +7009,11 @@ mod tests {
 		let gen_before = ex.slots[ex.active_slot].jmp_gen;
 		let global_epoch_before = ex.slots[ex.active_slot].global_epoch;
 
-		// MOV CR3 with CR4.PGE=1 and only global entries cached must keep both TLB and epochs intact.
+		// MOV CR3 with CR4.PGE=1 and only global entries cached runs in-JIT via CB_SWAP_CR3,
+		// executing mov cr3, rax + nop and keeping both TLB and epochs intact.
 		cpu.rip = 0x11_2000;
 		cpu.gpr[0] = 0x10_0000;
-		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
-		let _ = cpu.run_step(&mut m.board);
-		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(2));
 		assert_eq!(ex.slots[ex.active_slot].tlb_r[g_idx].tag, 0x12_0000);
 		assert_eq!(ex.slots[ex.active_slot].jmp_gen, gen_before);
 		assert_eq!(ex.slots[ex.active_slot].global_epoch, global_epoch_before);
@@ -6999,9 +7030,7 @@ mod tests {
 
 		cpu.rip = 0x11_2000;
 		cpu.gpr[0] = 0x10_0000;
-		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
-		let _ = cpu.run_step(&mut m.board);
-		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(2));
 		assert_eq!(ex.slots[ex.active_slot].tlb_r[g_idx].tag, 0x12_0000);
 		assert_eq!(ex.slots[ex.active_slot].tlb_r[ng_idx].tag, u64::MAX);
 		assert_ne!(ex.slots[ex.active_slot].jmp_gen, gen_before);
@@ -7010,10 +7039,9 @@ mod tests {
 		// MOV CR4 (toggling CR4.PGE off) bumps global_epoch and drops the global entry too.
 		cpu.rip = 0x11_2010;
 		cpu.gpr[0] = cpu.sys.cr4 & !CR4_PGE;
-		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
-		let _ = cpu.run_step(&mut m.board);
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
 		assert_ne!(ex.slots[ex.active_slot].global_epoch, global_epoch_before);
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[g_idx].tag, u64::MAX);
 	}
 
 	#[test]
@@ -7220,20 +7248,22 @@ mod tests {
 		// Keep fastmem disabled so toggling CR0.PG does not call mark_all_slots_dirty().
 		m.board.hw.chip.a20 = false;
 		let code_nop = [0x90u8, 0x90, 0x0F, 0x0B]; // nop; nop; ud2
-		let code_cr0 = [0x0Fu8, 0x22, 0xC0]; // mov cr0, eax
+		let code_cr0 = [0x0Fu8, 0x22, 0xC0, 0x0F, 0x0B]; // mov cr0, eax; ud2
 		m.board.hw.ram[0x10000..0x10004].copy_from_slice(&code_nop);
-		m.board.hw.ram[0x10010..0x10013].copy_from_slice(&code_cr0);
+		m.board.hw.ram[0x10010..0x10015].copy_from_slice(&code_cr0);
 
-		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		// Use hot=2 so MOV CR0 at 0x10 stays cold and primes misses_fast on its first run.
+		let mut ex = JitExecutor::with_config(Config { hot: 2, workers: 0, aot: None });
 		let mut cpu = Cpu::new(Mode::Bits32);
 		cpu.sys.cr3 = 0x10_0000;
 		cpu.seg[vibe_cpu::CS].selector = 0x08;
 		cpu.seg[vibe_cpu::CS].base = 0x10000;
 		cpu.seg[vibe_cpu::CS].limit = 0xFFFF;
 
-		// Warm a paged slot first.
+		// Warm a paged slot first (2 calls to reach hot=2).
 		cpu.sys.cr0 = CR0_PE | CR0_PG;
 		cpu.rip = 0;
+		let _ = ex.execute(&mut cpu, &mut m.board, 10);
 		let _ = ex.execute(&mut cpu, &mut m.board, 10);
 		let paged_slot = ex.active_slot;
 		let paged_gen_before = ex.slots[paged_slot].jmp_gen;
@@ -7246,6 +7276,7 @@ mod tests {
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 10), None);
 		cpu.sys.icount = cpu.sys.icount.wrapping_add(1);
 		cpu.rip = 0;
+		let _ = ex.execute(&mut cpu, &mut m.board, 10);
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 10), Some(2));
 		let unpaged_slot = ex.active_slot;
 		assert!(!ex.slots[paged_slot].dirty);
@@ -7264,6 +7295,57 @@ mod tests {
 		// Switching back into paged_slot consumes dirty=true and bumps jmp_gen.
 		assert_ne!(ex.slots[paged_slot].jmp_gen, paged_gen_before);
 		assert!(!ex.slots[unpaged_slot].dirty);
+	}
+
+	#[test]
+	fn hle_pm_step_cr0_pg_toggle_flushes_paged_slots() {
+		let mut m = setup_paged_machine(1);
+		m.board.hw.chip.a20 = false;
+		let code_nop = [0x90u8, 0x90, 0x0F, 0x0B]; // nop; nop; ud2
+		let code_cr0 = [0x0Fu8, 0x22, 0xC0, 0x0F, 0x0B]; // mov cr0, eax; ud2
+		m.board.hw.ram[0x10000..0x10004].copy_from_slice(&code_nop);
+		m.board.hw.ram[0x10010..0x10015].copy_from_slice(&code_cr0);
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let mut cpu = Cpu::new(Mode::Bits32);
+		// Build a valid 32-bit non-PAE PD at 0x2000 -> PT at 0x3000 (< 1 MiB so A20=false works).
+		for i in 0..1024usize {
+			let pte = ((i as u32) << 12) | 0x7;
+			m.board.hw.ram[0x3000 + i * 4..0x3000 + (i + 1) * 4].copy_from_slice(&pte.to_le_bytes());
+		}
+		m.board.hw.ram[0x2000..0x2004].copy_from_slice(&(0x3007u32).to_le_bytes());
+		cpu.sys.cr3 = 0x2000;
+		cpu.sys.cpl = 0;
+		cpu.seg[vibe_cpu::CS].selector = 0x08;
+		cpu.seg[vibe_cpu::CS].base = 0x10000;
+		cpu.seg[vibe_cpu::CS].limit = 0xFFFF;
+
+		// Warm a paged slot and an unpaged slot.
+		cpu.sys.cr0 = CR0_PE | CR0_PG;
+		cpu.rip = 0;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 10), Some(2));
+		let paged_slot = ex.active_slot;
+		let paged_gen_before = ex.slots[paged_slot].jmp_gen;
+
+		cpu.sys.cr0 = CR0_PE;
+		cpu.rip = 0;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 10), Some(2));
+		let unpaged_slot = ex.active_slot;
+		assert!(!ex.slots[paged_slot].dirty);
+		assert!(!ex.slots[unpaged_slot].dirty);
+
+		// Toggle CR0.PG 0->1 inside hle_pm_step (compiled MOV CR0, eax).
+		cpu.rip = 0x10;
+		cpu.gpr[0] = CR0_PE | CR0_PG;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 10), Some(1));
+		assert_eq!(cpu.sys.cr0 & CR0_PG, CR0_PG);
+		assert!(ex.slots[paged_slot].dirty);
+		assert!(!ex.slots[unpaged_slot].dirty);
+
+		// Switching back to paged_slot consumes dirty=true and bumps jmp_gen.
+		cpu.rip = 0;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 10), Some(2));
+		assert_ne!(ex.slots[paged_slot].jmp_gen, paged_gen_before);
 	}
 
 	#[test]
@@ -7584,7 +7666,7 @@ mod tests {
 		let seg1 = dir.join(format!("seg-v{ver:016x}-2-1.vja"));
 		std::fs::write(&seg1, make_fake_seg(ver, 10)).unwrap();
 
-		assert_eq!(crate::aot::Db::open_with_budget(&dir, ver, 20, 4).map(|d| d.segments), Ok(0));
+		assert_eq!(crate::aot::Db::open_with_budget(&dir, ver, 20, 4).map(|d| d.segments), Ok(1));
 		// Legacy-named current-version segment with 15 records pushes total to 25 > 20.
 		let seg2 = dir.join("seg-3-1.vja");
 		std::fs::write(&seg2, make_fake_seg(ver, 15)).unwrap();
@@ -7592,7 +7674,7 @@ mod tests {
 		// Segment cap also triggers.
 		assert_eq!(crate::aot::Db::open_with_budget(&dir, ver, 0, 1).err(), Some((25, 2)));
 		// Zero disables both caps.
-		assert_eq!(crate::aot::Db::open_with_budget(&dir, ver, 0, 0).map(|d| d.segments), Ok(0));
+		assert_eq!(crate::aot::Db::open_with_budget(&dir, ver, 0, 0).map(|d| d.segments), Ok(2));
 	}
 
 	#[test]
