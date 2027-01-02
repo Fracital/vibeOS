@@ -1126,6 +1126,8 @@ impl DisplayResizer {
 			}
 		});
 		if let Some((pw, ph)) = deferred_patch {
+			hw.svga.set_preferred_display_size(pw, ph);
+			hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
 			let patched = self.patch_guest_dynamic_modes(hw, pw, ph);
 			if patched > 0 {
 				self.note(format!("patched {patched} deferred in-RAM dynamic mode entries to {pw}x{ph}"));
@@ -1562,6 +1564,8 @@ impl DisplayResizer {
 			}
 		});
 		if let Some((pw, ph)) = deferred_patch {
+			hw.svga.set_preferred_display_size(pw, ph);
+			hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
 			let patched = self.patch_guest_dynamic_modes(hw, pw, ph);
 			if patched > 0 {
 				self.note(format!("patched {patched} deferred in-RAM dynamic mode entries to {pw}x{ph}"));
@@ -7381,9 +7385,10 @@ mod tests {
 
 		assert!(resizer.on_ret_trap(&mut m.cpu, &mut m.board.hw));
 		// First call completion skips ShellRealign, keeps resize hold active (no black flash),
-		// clears needs_mode_patch, keeps 640x480 pending, and re-arms entry hook immediately.
+		// clears needs_mode_patch, syncs preferred_display_size, keeps 640x480 pending, and re-arms entry hook immediately.
 		assert!(resizer.in_flight.is_none());
 		assert!(m.board.hw.svga.is_resize_hold_active());
+		assert_eq!(m.board.hw.svga.preferred_display_size(), (640, 480));
 		let pending_after = resizer.pending.as_ref().expect("640x480 must stay pending");
 		assert_eq!((pending_after.width, pending_after.height), (640, 480));
 		assert!(!pending_after.needs_mode_patch);

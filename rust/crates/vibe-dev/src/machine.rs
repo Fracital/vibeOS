@@ -5890,8 +5890,16 @@ impl Machine {
 		{
 			return (hw.svga.xres, hw.svga.yres);
 		}
-		let (w, h) = hw.svga.set_preferred_display_size(aligned_w, aligned_h);
-		hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
+		// Do not mutate preferred_display_size / dynamic VBE ROM modes while an earlier
+		// ChangeDisplaySettings call is in-flight, or vbemp.sys reads the old ScreenStride
+		// while BIOS INT 10h 4F02h sets the new xres.
+		let (w, h) = if self.cpu.sys.protected() && self.cpu.sys.paging() && self.board.display_resize.is_in_flight() {
+			(aligned_w, aligned_h)
+		} else {
+			let (w, h) = hw.svga.set_preferred_display_size(aligned_w, aligned_h);
+			hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
+			(w, h)
+		};
 		let bpp = if hw.svga.is_enabled() && (hw.svga.bpp == 8 || hw.svga.bpp >= 16) { hw.svga.bpp } else { 32 };
 		hw.vmm_dev.set_display_change_request(&mut hw.irq, w, h, bpp, 0);
 		if self.cpu.sys.protected()
