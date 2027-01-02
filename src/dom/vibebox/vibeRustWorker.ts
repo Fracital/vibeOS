@@ -816,15 +816,11 @@ function cursorIconSetForEra(era: string | null): string | null {
 	return era === 'nt35' ? 'nt4' : era;
 }
 
-// Disable Rust's synchronous full-RAM cursor suppressor for DOS/text guests and Windows Vista.
-// On 1024 MiB Vista (tinyvista-clean.vds.br), mouse.rs skip_legacy_nt_scan only skips at >= 1536 MiB,
-// so legacy NT4/XP/NT3.5 scans corrupt NT 6.0 win32k.sys (STOP 0x8E at win32k.sys+0xD3359).
-function isWinVistaGuest(): boolean {
-	return Boolean(guestName && /vista/i.test(guestName));
-}
-
+// Disable Rust's synchronous full-RAM cursor suppressor only for DOS/text guests.
+// On >= 1024 MiB NT 6.x / XP x64 guests (including Vista tinyvista-clean.vds.br),
+// mouse.rs skip_legacy_nt_scan goes straight to ModernCursorSuppressor on tick 0.
 function shouldDisableRustCursorSuppression(): boolean {
-	return cursorEraSet === null || isWinVistaGuest();
+	return cursorEraSet === null;
 }
 
 function shouldSkipLegacyWindowScan(): boolean {

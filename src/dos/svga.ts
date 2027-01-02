@@ -611,6 +611,14 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		return (this.enableFlags & (VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED)) === (VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
 	}
 
+	// Match rust/crates/vibe-dev/src/svga.rs banked_enabled(): keep 0xA0000 routed to banked
+	// SVGA when LFB is off, for <=8bpp modes (Win3.1/FreeGEM write banked 0xA0000 with 0x41),
+	// or when a non-zero bank is selected. High-bpp LFB modes at bank 0 route to planar VGA
+	// so Windows vga.sys/vgapnp.sys clearing 0xA0000 never zeroes the top 64 KiB of the LFB.
+	isBankedEnabled(): boolean {
+		return this.isEnabled() && (!this.isLfbEnabled() || this.bpp <= 8 || this.bank !== 0);
+	}
+
 	setPreferredDisplaySize(width: number, height: number): { width: number; height: number } {
 		const w = Math.max(320, Math.min(VBE_DISPI_MAX_XRES, Math.round(width / 2) * 2));
 		const h = Math.max(200, Math.min(VBE_DISPI_MAX_YRES, Math.round(height / 2) * 2));

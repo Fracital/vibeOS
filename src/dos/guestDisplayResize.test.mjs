@@ -420,3 +420,73 @@ test('GuestDisplayResizer releases svga resize hold on reset and timeout', () =>
 	resizer.reset(machine);
 	assert.equal(svga.isResizeHoldActive(), false);
 });
+
+test('BochsSvga.isBankedEnabled matches Rust parity so 0xA0000 clears never zero top 64 KiB of 32bpp LFB', () => {
+	const memory = new DosMemory(4 << 20);
+	const svga = new BochsSvga();
+	svga.attachToMemory(memory);
+	memory.svgaBanked = svga;
+
+	const vgaWrites = [];
+	memory.video = {
+		readMem: () => 0,
+		writeMem: (addr, val) => {
+			if (vgaWrites.length < 4) vgaWrites.push([addr, val]);
+		},
+	};
+
+	const writeDispi = (idx, val) => {
+		svga.out16(0x01CE, idx);
+		svga.out16(0x01CF, val);
+	};
+
+	// 8bpp with LFB (0x41) keeps banked 0xA0000 active at bank 0 and non-zero bank.
+	writeDispi(4, 0);
+	writeDispi(1, 1024);
+	writeDispi(2, 768);
+	writeDispi(3, 8);
+	writeDispi(4, 0x41);
+	assert.equal(svga.isLfbEnabled(), true);
+	assert.equal(svga.isBankedEnabled(), true);
+	memory.writePhys8(0xA0000 + 0x10, 0x5A);
+	assert.equal(svga.vram[0x10], 0x5A);
+	assert.equal(memory.readPhys8(0xA0000 + 0x10), 0x5A);
+	assert.equal(vgaWrites.length, 0);
+
+	writeDispi(5, 11);
+	assert.equal(svga.isBankedEnabled(), true);
+
+	// 16bpp and 32bpp LFB at bank 0 route 0xA0000 to planar VGA so Windows vgapnp.sys/vga.sys
+	// clearing the 64 KiB legacy aperture never wipes the top 20+ scanlines of the LFB.
+	writeDispi(4, 0);
+	writeDispi(1, 800);
+	writeDispi(2, 600);
+	writeDispi(3, 16);
+	writeDispi(4, 0x41);
+	assert.equal(svga.isBankedEnabled(), false);
+
+	writeDispi(4, 0);
+	writeDispi(1, 800);
+	writeDispi(2, 600);
+	writeDispi(3, 32);
+	writeDispi(4, 0x41);
+	assert.equal(svga.isBankedEnabled(), false);
+
+	svga.vram.fill(0x77, 0, 800 * 24 * 4);
+	for (let off = 0; off < 0x10000; off++) {
+		memory.writePhys8(0xA0000 + off, 0x00);
+	}
+	assert.equal(vgaWrites.length > 0, true);
+	assert.equal(vgaWrites[0][0], 0xA0000);
+	for (let off = 0; off < 0x10000; off += 4096) {
+		assert.equal(svga.vram[off], 0x77, `top 64 KiB VRAM offset 0x${off.toString(16)} must stay untouched`);
+	}
+
+	// Non-zero bank or non-LFB mode re-enables banked 0xA0000 even at 32bpp.
+	writeDispi(5, 1);
+	assert.equal(svga.isBankedEnabled(), true);
+	writeDispi(5, 0);
+	assert.equal(svga.isBankedEnabled(), false);
+	writeDispi(4, 0x01);
+	assert.equal(svga.isBankedEnabled(), true);
+});

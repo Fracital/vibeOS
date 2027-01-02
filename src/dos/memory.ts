@@ -486,7 +486,7 @@ export class DosMemory {
 	video: VideoMemoryDevice | null = null;
 	onIrq: ((irq: number) => void) | null = null;
 	svgaBanked: {
-		isEnabled(): boolean;
+		isBankedEnabled(): boolean;
 		readBanked(offset16: number): number;
 		writeBanked(offset16: number, value: number): void;
 	} | null = null;
@@ -956,7 +956,7 @@ export class DosMemory {
 	}
 
 	private readPhys8Slow(a: number): number {
-		if (this.svgaBanked !== null && a >= 0xA0000 && a < 0xB0000 && this.svgaBanked.isEnabled()) {
+		if (this.svgaBanked !== null && a >= 0xA0000 && a < 0xB0000 && this.svgaBanked.isBankedEnabled()) {
 			return this.svgaBanked.readBanked(a - 0xA0000);
 		}
 		if (this.video !== null && a >= VRAM_START && a < VRAM_END) {
@@ -973,7 +973,7 @@ export class DosMemory {
 	}
 
 	private writePhys8Slow(a: number, v: number): void {
-		if (this.svgaBanked !== null && a >= 0xA0000 && a < 0xB0000 && this.svgaBanked.isEnabled()) {
+		if (this.svgaBanked !== null && a >= 0xA0000 && a < 0xB0000 && this.svgaBanked.isBankedEnabled()) {
 			this.svgaBanked.writeBanked(a - 0xA0000, v);
 			return;
 		}

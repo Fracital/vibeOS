@@ -59,7 +59,15 @@ const KNOWN_MODERN_SYNC_HINTS: &[KnownModernHint] = &[
 		pos_offset: 0x28,
 		clip_offset: Some(0x70),
 	},
-	// TinyVista x86 (win32k.sys, NT 6.0): gpcur pair at 0x0EA44D80, gptCursorAsync at +0x18, rcCursorClip at +0x40.
+	// TinyVista x86 (win32k.sys, NT 6.0, clean): gpcur pair at 0x0E8D1D80, gptCursorAsync at +0x18, rcCursorClip at +0x40.
+	KnownModernHint {
+		edition: ModernWindowsEdition::WinVista,
+		pair_pa: 0x0E8D_1D80,
+		ptr_bytes: 4,
+		pos_offset: 0x18,
+		clip_offset: Some(0x40),
+	},
+	// TinyVista x86 (win32k.sys, NT 6.0, legacy): gpcur pair at 0x0EA44D80, gptCursorAsync at +0x18, rcCursorClip at +0x40.
 	KnownModernHint {
 		edition: ModernWindowsEdition::WinVista,
 		pair_pa: 0x0EA4_4D80,
@@ -820,5 +828,17 @@ mod tests {
 		write_u32(&mut ram, pair_pa + 0x24, 190);
 		let a4 = sync.apply_direct_ram_at(&mut ram, 300.0, 210.0, 1024, 768, Some((pair_pa, 4)), Some(1_310_000_000));
 		assert_eq!(a4, ModernSyncAction::DirectRamWithNudge { dx: 1, dy: 1 });
+	}
+
+	#[test]
+	fn detects_tinyvista_known_hint_layout() {
+		let pair_pa = 0x0E8D_1D80usize;
+		let hint = KNOWN_MODERN_SYNC_HINTS
+			.iter()
+			.find(|h| h.edition == ModernWindowsEdition::WinVista && h.pair_pa == pair_pa)
+			.expect("missing TinyVista 0x0E8D1D80 hint");
+		assert_eq!(hint.ptr_bytes, 4);
+		assert_eq!(hint.pos_offset, 0x18);
+		assert_eq!(hint.clip_offset, Some(0x40));
 	}
 }

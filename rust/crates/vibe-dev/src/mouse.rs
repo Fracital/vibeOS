@@ -831,6 +831,8 @@ fn advance_slice_end<M: CursorMem + ?Sized>(ram: &M, start: usize, end_limit: us
 }
 
 const KNOWN_PAIR_ADDRESSES: &[usize] = &[
+	0x0E8D_1D80, // TinyVista (clean)
+	0x0EA4_4D80, // TinyVista (legacy)
 	0x1EDD_86C0, // Tiny 7
 	0x01D9_647C, // Tiny 10
 	0x0D09_FE40, // Tiny 11 (resnapped)
@@ -7341,8 +7343,8 @@ impl MouseEngine {
 			)
 		}) || self.win16_cursor.is_blanked();
 		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61));
-		// Use full low_ram_end() rather than flat slice len so wasm32 2047 MB NT 6.x guests skip legacy scans.
-		let skip_legacy_nt_scan = is_modern_nt61 || ram.byte_len() > 1024 * 1024 * 1024;
+		// Use full low_ram_end() rather than flat slice len so >= 1024 MiB NT 6.x / XP x64 guests skip legacy scans.
+		let skip_legacy_nt_scan = is_modern_nt61 || ram.byte_len() >= 1024 * 1024 * 1024;
 		if !is_legacy_era && !skip_legacy_nt_scan && !self.winnt35_cursor.is_suppressed() {
 			self.nt_logical_cursor.sync(&mut *ram, root, cpu_cr3, cpu_pae, active);
 		}
@@ -7408,10 +7410,10 @@ impl MouseEngine {
 			)
 		}) || self.win16_cursor.is_blanked();
 		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61));
-		// NT 6.x presets run 2047-2048 MiB RAM (legacy NT 3.5/4.0/2k/XP run <= 1024 MiB);
-		// skip full-RAM legacy gasyscur/NT3.5 scans on > 1024 MiB snapshots so Win7/8.1/10/11
+		// NT 6.x and XP x64 presets run >= 1024 MiB RAM (legacy NT 3.5/4.0/2k/XP run <= 512 MiB);
+		// skip full-RAM legacy gasyscur/NT3.5 scans on >= 1024 MiB snapshots so Vista/Win7/8.1/10/11
 		// go straight to ModernCursorSuppressor on tick 0.
-		let skip_legacy_nt_scan = is_modern_nt61 || ram.len() > 1024 * 1024 * 1024;
+		let skip_legacy_nt_scan = is_modern_nt61 || ram.len() >= 1024 * 1024 * 1024;
 		if !is_legacy_era && !skip_legacy_nt_scan && !self.winnt35_cursor.is_suppressed() {
 			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
 		}
@@ -7490,8 +7492,8 @@ impl MouseEngine {
 			)
 		}) || self.win16_cursor.is_blanked();
 		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61));
-		// Use full low_ram_end() rather than flat slice len so wasm32 2047 MB NT 6.x guests skip legacy scans.
-		let skip_legacy_nt_scan = is_modern_nt61 || ram.byte_len() >= 1536 * 1024 * 1024;
+		// Use full low_ram_end() rather than flat slice len so >= 1024 MiB NT 6.x / XP x64 guests skip legacy scans.
+		let skip_legacy_nt_scan = is_modern_nt61 || ram.byte_len() >= 1024 * 1024 * 1024;
 		if !is_legacy_era && !skip_legacy_nt_scan && !self.winnt35_cursor.is_suppressed() {
 			self.nt_logical_cursor.sync(&mut *ram, root, cpu_cr3, cpu_pae, active);
 		}
@@ -7560,12 +7562,12 @@ impl MouseEngine {
 			)
 		}) || self.win16_cursor.is_blanked();
 		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61));
-		// NT 6.x presets run 2047-2048 MiB RAM (legacy NT 3.5/4.0/2k/XP run <= 1024 MiB);
-		// skip full-RAM legacy gasyscur/NT3.5 scans on >= 1536 MiB snapshots so tiny7
-		// goes straight to ModernCursorSuppressor on tick 0.
-		let skip_legacy_nt_scan = is_modern_nt61 || ram.len() >= 1536 * 1024 * 1024;
+		// NT 6.x and XP x64 presets run >= 1024 MiB RAM (legacy NT 3.5/4.0/2k/XP run <= 512 MiB);
+		// skip full-RAM legacy gasyscur/NT3.5 scans on >= 1024 MiB snapshots so Vista/tiny7
+		// go straight to ModernCursorSuppressor on tick 0.
+		let skip_legacy_nt_scan = is_modern_nt61 || ram.len() >= 1024 * 1024 * 1024;
 		// Always try NtLogicalCursorSuppressor before ModernCursorSuppressor when root is not
-		// Nt61 so 1024 MiB XP/NT4 restores with root=None still blank gasyscur bitmaps.
+		// Nt61 so <= 512 MiB XP/NT4 restores with root=None still blank gasyscur bitmaps.
 		if !is_legacy_era && !skip_legacy_nt_scan && !self.winnt35_cursor.is_suppressed() {
 			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
 		}
