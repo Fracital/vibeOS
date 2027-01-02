@@ -2498,6 +2498,7 @@ export function launchVmRuntime(
 				{
 					vmName: cleanVmDisplayName(vm.name),
 					engineLabel: activeNativeEngineLabel(session) ?? 'vibeDOS Native',
+					...(session instanceof WinCe100Session ? { defaultExpanded: false } : {}),
 					onTogglePause: () => togglePause(),
 					onClose: () => {
 						setPerfOverlayEnabled(false);
@@ -2507,7 +2508,7 @@ export function launchVmRuntime(
 				}
 			);
 			let syncPerfLed = (): void => {};
-			perfOverlay.setEnabled(isPerfOverlayEnabled());
+			perfOverlay.setEnabled(session instanceof WinCe100Session ? false : isPerfOverlayEnabled());
 			const togglePerfOverlay = (): void => {
 				const next = !perfOverlay.isEnabled();
 				setPerfOverlayEnabled(next);
@@ -3287,6 +3288,10 @@ export function launchVmRuntime(
 					viewport.classList.toggle('vibebox-stretch', fillWindow);
 				}
 
+				if (session instanceof WinCe100Session) {
+					setDisplayScaleStyles('hidden', '100%', '100%', undefined, undefined);
+					return;
+				}
 				if (!isVibeNativeHost() && (session.isRemote() || session instanceof VibeDosSession)) {
 					setDisplayScaleStyles('hidden', '100%', '100%', undefined, undefined);
 					applySessionScaleIfChanged(

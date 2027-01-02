@@ -539,3 +539,19 @@ test('isEditableOrMenuTarget treats GTK menubar/popup and soft keybar as menu/UI
 		globalThis.HTMLElement = prevHtmlElem;
 	}
 });
+
+test('Alt+F4 synthesizes LAlt make/break cleanly when Alt was held before focus', () => {
+	const tracker = new VmKeyboardTracker();
+	const f4Down = makeKeyEvent({ code: 'F4', key: 'F4', altKey: true });
+	const rDown = dispatchKeyDown(tracker, f4Down.ev);
+	assert.equal(rDown.handled, true);
+	assert.deepEqual(rDown.codes, [0x38, 0x3e]);
+	assert.equal(f4Down.prevented, true);
+	assert.equal(f4Down.stopped, true);
+
+	const f4Up = makeKeyEvent({ code: 'F4', key: 'F4', altKey: false });
+	const rUp = dispatchKeyUp(tracker, f4Up.ev, true);
+	assert.equal(rUp.handled, true);
+	assert.deepEqual(rUp.codes, [0xbe, 0xb8]);
+	assert.equal(tracker.hasHeldKeys(), false);
+});

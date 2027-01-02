@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 const {
@@ -375,4 +376,39 @@ test('createPerfOverlay toggles cleanly, switches VirtualBox tabs, updates SVG g
 	} finally {
 		restore();
 	}
+});
+
+test('defaultExpanded: false overrides stored expanded flag and wince100 stays collapsed and 480x240 centered', () => {
+	const restore = installFakeDom();
+	try {
+		globalThis.localStorage.setItem('vibebox.view.perfOverlay', '1');
+		globalThis.localStorage.setItem('vibebox.view.perfOverlay.expanded', '1');
+		const host = new FakeElement('div');
+		const overlay = createPerfOverlay(host, () => null, {
+			vmName: 'Windows CE 1.0',
+			defaultExpanded: false,
+			sampleMs: 60_000,
+		});
+		assert.equal(overlay.isExpanded(), false);
+		overlay.setEnabled(true);
+		assert.equal(overlay.element.querySelector('.vb-perf-panel')?.hidden, true);
+		overlay.destroy();
+	} finally {
+		restore();
+	}
+
+	const runtimeSrc = readFileSync(new URL('./runtime.ts', import.meta.url), 'utf8');
+	assert.match(runtimeSrc, /session instanceof WinCe100Session \? \{ defaultExpanded: false \} : \{\}/);
+	assert.match(runtimeSrc, /perfOverlay\.setEnabled\(session instanceof WinCe100Session \? false : isPerfOverlayEnabled\(\)\)/);
+	assert.match(runtimeSrc, /if \(session instanceof WinCe100Session\)\s*\{\s*setDisplayScaleStyles\('hidden', '100%', '100%', undefined, undefined\);/);
+
+	const cssSrc = readFileSync(new URL('./vibebox.css', import.meta.url), 'utf8');
+	assert.match(cssSrc, /\.vibebox-screen:has\(\.wince100-viewport-outer\)/);
+
+	const runnerSrc = readFileSync(new URL('../win32Runner.ts', import.meta.url), 'utf8');
+	const mountStart = runnerSrc.indexOf('export function mountWinCe100InViewport(');
+	assert.ok(mountStart >= 0, 'mountWinCe100InViewport should exist');
+	const ce100Block = runnerSrc.slice(mountStart);
+	const sizeMatches = ce100Block.match(/screenWidth:\s*480,\s*screenHeight:\s*240/g) ?? [];
+	assert.equal(sizeMatches.length, 3, 'filesys, shell32, and child kernels must pass 480x240');
 });
