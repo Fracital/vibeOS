@@ -1024,12 +1024,29 @@ pub fn serialize(meta: &Value, ram: &[u8], vram: &[u8], vga_planes: &[Vec<u8>; 4
 	Ok(out)
 }
 
+/// Policy controlling whether `resync_wall_clock_on_restore` jumps guest wall time
+/// to live host UTC or anchors the guest clock to the snapshot's own timestamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallClockResyncPolicy {
+	/// Preserve snapshot wall clock on NT 6.0+ (Vista, 7, 8, 8.1, 10, 11) so restoring
+	/// older snapshots does not jump wall time forward and trip armed display-off/idle
+	/// timers. DOS, Win9x, and NT 3.x/4.x/5.x still resync to live host UTC.
+	Auto,
+	/// Always jump guest wall clock to live host UTC on restore.
+	ForceLive,
+	/// Preserve snapshot wall clock for all guests.
+	PreserveSnapshot,
+}
+
 /// Summary of what `resync_wall_clock_on_restore` updated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WallClockResyncReport {
 	pub cmos_updated: bool,
 	pub kuser_patched: bool,
 	pub bda_updated: bool,
+	pub preserved_snapshot_clock: bool,
+	pub rtc_offset_ms: i64,
+	pub nt_major: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1074,6 +1091,82 @@ fn unix_millis_to_utc(unix_ms: u64) -> UtcDateTime {
 fn unix_millis_to_filetime(unix_ms: u64) -> u64 {
 	const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
 	EPOCH_DIFF_100NS.saturating_add(unix_ms.saturating_mul(10_000))
+}
+
+/// Converts Windows FILETIME (100 ns ticks since 1601-01-01 UTC) to Unix epoch milliseconds.
+#[inline]
+fn filetime_to_unix_millis(ft: u64) -> Option<u64> {
+	const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+	Some(ft.checked_sub(EPOCH_DIFF_100NS)? / 10_000)
+}
+
+/// Converts UTC date/time fields to Unix epoch milliseconds (Howard Hinnant's days_from_civil).
+fn utc_to_unix_millis(year: i64, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> Option<u64> {
+	if !(1980..=2199).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+		return None;
+	}
+	if hour > 23 || min > 59 || sec > 59 {
+		return None;
+	}
+	let y = if month <= 2 { year - 1 } else { year };
+	let era = y.div_euclid(400);
+	let yoe = y - era * 400;
+	let m = month as i64;
+	let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as i64 - 1;
+	let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	let days = era * 146_097 + doe - 719_468;
+	if days < 0 {
+		return None;
+	}
+	let secs = (days as u64).checked_mul(86_400)?
+		.checked_add(hour as u64 * 3600 + min as u64 * 60 + sec as u64)?;
+	secs.checked_mul(1000)
+}
+
+#[inline]
+fn from_bcd(b: u8) -> Option<u32> {
+	let hi = b >> 4;
+	let lo = b & 0x0F;
+	if hi > 9 || lo > 9 {
+		return None;
+	}
+	Some((hi as u32) * 10 + lo as u32)
+}
+
+/// Decodes MC146818 CMOS RTC registers back to Unix epoch milliseconds when they hold a valid date.
+fn cmos_rtc_to_unix_millis(cmos: &[u8]) -> Option<u64> {
+	if cmos.len() <= 0x32 {
+		return None;
+	}
+	let reg_b = cmos[0x0B];
+	let binary = (reg_b & 0x04) != 0;
+	let h24 = (reg_b & 0x02) != 0;
+	let dec = |b: u8| -> Option<u32> { if binary { Some(b as u32) } else { from_bcd(b) } };
+
+	let sec = dec(cmos[0x00])?;
+	let min = dec(cmos[0x02])?;
+	let hour_raw = cmos[0x04];
+	let hour = if h24 {
+		dec(hour_raw)?
+	} else {
+		let pm = (hour_raw & 0x80) != 0;
+		let h12 = dec(hour_raw & 0x7F)?;
+		if !(1..=12).contains(&h12) {
+			return None;
+		}
+		match (h12 == 12, pm) {
+			(true, false) => 0,
+			(true, true) => 12,
+			(false, false) => h12,
+			(false, true) => h12 + 12,
+		}
+	};
+	let day = dec(cmos[0x07])?;
+	let month = dec(cmos[0x08])?;
+	let year_lo = dec(cmos[0x09])?;
+	let century = dec(cmos[0x32])?;
+	let year = century as i64 * 100 + year_lo as i64;
+	utc_to_unix_millis(year, month, day, hour, min, sec)
 }
 
 #[inline]
@@ -1200,12 +1293,18 @@ fn translate_va_x64(ram: &[u8], cr3: u64, va: u64) -> Option<u64> {
 	Some((pte & 0x000F_FFFF_FFFF_F000) | (va & 0xFFF))
 }
 
-/// Translates Windows `KUSER_SHARED_DATA` through the guest CR3 page tables and, if valid,
-/// patches `SystemTime` (+0x14 LowPart, +0x18 High1Time, +0x1C High2Time) without touching
-/// `InterruptTime` or `TickCount`.
-fn patch_kuser_shared_data(ram: &mut [u8], cr0: u64, cr3: u64, cr4: u64, efer: u64, unix_ms: u64) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KuserSharedDataInfo {
+	pa: u64,
+	nt_major: u32,
+	system_time_ft: u64,
+}
+
+/// Translates Windows `KUSER_SHARED_DATA` through the guest CR3 page tables and validates
+/// `NtMajorVersion`, `NtMinorVersion`, and `SystemTime.High1Time == High2Time`.
+fn detect_kuser_shared_data(ram: &[u8], cr0: u64, cr3: u64, cr4: u64, efer: u64) -> Option<KuserSharedDataInfo> {
 	if (cr0 & 0x8000_0000) == 0 || cr3 == 0 {
-		return false;
+		return None;
 	}
 	const KUSER_VA_32: u32 = 0xFFDF_0000;
 	const KUSER_VA_64: u64 = 0xFFFF_F780_0000_0000;
@@ -1219,30 +1318,32 @@ fn patch_kuser_shared_data(ram: &mut [u8], cr0: u64, cr3: u64, cr4: u64, efer: u
 		translate_va_x86_pae(ram, cr3, KUSER_VA_32)
 	} else {
 		translate_va_x86_non_pae(ram, cr3, KUSER_VA_32)
-	};
-	let Some(pa) = pa else {
-		return false;
-	};
-	let (Some(nt_major), Some(nt_minor), Some(high1), Some(high2)) = (
-		read_u32_le(ram, pa + KUSER_NT_MAJOR_OFF),
-		read_u32_le(ram, pa + KUSER_NT_MINOR_OFF),
-		read_u32_le(ram, pa + KUSER_SYSTEM_TIME_OFF + 4).map(|v| v as i32),
-		read_u32_le(ram, pa + KUSER_SYSTEM_TIME_OFF + 8).map(|v| v as i32),
-	) else {
-		return false;
-	};
+	}?;
+	let (nt_major, nt_minor, low, high1, high2) = (
+		read_u32_le(ram, pa + KUSER_NT_MAJOR_OFF)?,
+		read_u32_le(ram, pa + KUSER_NT_MINOR_OFF)?,
+		read_u32_le(ram, pa + KUSER_SYSTEM_TIME_OFF)?,
+		read_u32_le(ram, pa + KUSER_SYSTEM_TIME_OFF + 4)? as i32,
+		read_u32_le(ram, pa + KUSER_SYSTEM_TIME_OFF + 8)? as i32,
+	);
 	if !(3..=10).contains(&nt_major) || nt_minor > 3 || high1 == 0 || high1 != high2 {
-		return false;
+		return None;
 	}
+	let system_time_ft = ((high1 as u32 as u64) << 32) | (low as u64);
+	Some(KuserSharedDataInfo { pa, nt_major, system_time_ft })
+}
 
+/// Writes `SystemTime` (+0x14 LowPart, +0x18 High1Time, +0x1C High2Time) in `KUSER_SHARED_DATA`
+/// without touching `InterruptTime` or `TickCount`.
+fn write_kuser_system_time(ram: &mut [u8], kuser: KuserSharedDataInfo, unix_ms: u64) {
+	const KUSER_SYSTEM_TIME_OFF: u64 = 0x14;
 	let ft = unix_millis_to_filetime(unix_ms);
 	let low = (ft as u32).to_le_bytes();
 	let high = ((ft >> 32) as i32).to_le_bytes();
-	let base = (pa + KUSER_SYSTEM_TIME_OFF) as usize;
+	let base = (kuser.pa + KUSER_SYSTEM_TIME_OFF) as usize;
 	ram[base..base + 4].copy_from_slice(&low);
 	ram[base + 4..base + 8].copy_from_slice(&high);
 	ram[base + 8..base + 12].copy_from_slice(&high);
-	true
 }
 
 /// Updates the BIOS Data Area timer tick counter at 0x046C (ticks since midnight UTC at ~18.2065 Hz)
@@ -1264,8 +1365,73 @@ fn resync_bda_timer_ticks(ram: &mut [u8], unix_ms: u64) -> bool {
 	true
 }
 
+/// Resyncs (or preserves, per `policy`) guest wall clock to an explicit UTC Unix timestamp.
+pub fn resync_wall_clock_on_restore_with_policy_at(
+	ram: &mut [u8],
+	cmos: &mut [u8],
+	cr0: u64,
+	cr3: u64,
+	cr4: u64,
+	efer: u64,
+	unix_ms: u64,
+	policy: WallClockResyncPolicy,
+) -> WallClockResyncReport {
+	let kuser = detect_kuser_shared_data(ram, cr0, cr3, cr4, efer);
+	let nt_major = kuser.map(|k| k.nt_major);
+	let preserve = match policy {
+		WallClockResyncPolicy::ForceLive => false,
+		WallClockResyncPolicy::PreserveSnapshot => true,
+		WallClockResyncPolicy::Auto => nt_major.is_some_and(|m| m >= 6),
+	};
+	if preserve {
+		// Anchor CMOS RTC reads to the snapshot's own timestamp (preferring KUSER_SHARED_DATA
+		// since some snapshots like tinyvista have zeroed cmosRam) so the clock advances smoothly
+		// from the saved instant without tripping armed NT 6+/10+ display-off/idle timers.
+		let cmos_ts = cmos_rtc_to_unix_millis(cmos);
+		let kuser_ts = kuser.and_then(|k| filetime_to_unix_millis(k.system_time_ft));
+		let anchor_ms = kuser_ts.or(cmos_ts);
+		let cmos_updated = if cmos_ts.is_none() {
+			if let Some(anchor) = anchor_ms {
+				resync_cmos_rtc(cmos, anchor)
+			} else {
+				false
+			}
+		} else {
+			false
+		};
+		let rtc_offset_ms = anchor_ms
+			.map(|a| (a as i128 - unix_ms as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64)
+			.unwrap_or(0);
+		return WallClockResyncReport {
+			cmos_updated,
+			kuser_patched: false,
+			bda_updated: false,
+			preserved_snapshot_clock: true,
+			rtc_offset_ms,
+			nt_major,
+		};
+	}
+
+	let cmos_updated = resync_cmos_rtc(cmos, unix_ms);
+	let kuser_patched = if let Some(k) = kuser {
+		write_kuser_system_time(ram, k, unix_ms);
+		true
+	} else {
+		false
+	};
+	let bda_updated = if !kuser_patched { resync_bda_timer_ticks(ram, unix_ms) } else { false };
+	WallClockResyncReport {
+		cmos_updated,
+		kuser_patched,
+		bda_updated,
+		preserved_snapshot_clock: false,
+		rtc_offset_ms: 0,
+		nt_major,
+	}
+}
+
 /// Resyncs guest wall clock (MC146818 CMOS RTC, NT `KUSER_SHARED_DATA.SystemTime`, or BIOS BDA
-/// tick counter at `0x046C`) to an explicit UTC Unix timestamp in milliseconds.
+/// tick counter at `0x046C`) using `WallClockResyncPolicy::Auto`.
 pub fn resync_wall_clock_on_restore_at(
 	ram: &mut [u8],
 	cmos: &mut [u8],
@@ -1275,13 +1441,34 @@ pub fn resync_wall_clock_on_restore_at(
 	efer: u64,
 	unix_ms: u64,
 ) -> WallClockResyncReport {
-	let cmos_updated = resync_cmos_rtc(cmos, unix_ms);
-	let kuser_patched = patch_kuser_shared_data(ram, cr0, cr3, cr4, efer, unix_ms);
-	let bda_updated = if !kuser_patched { resync_bda_timer_ticks(ram, unix_ms) } else { false };
-	WallClockResyncReport { cmos_updated, kuser_patched, bda_updated }
+	resync_wall_clock_on_restore_with_policy_at(
+		ram,
+		cmos,
+		cr0,
+		cr3,
+		cr4,
+		efer,
+		unix_ms,
+		WallClockResyncPolicy::Auto,
+	)
 }
 
-/// Resyncs guest wall clock after restoring a VDS1 snapshot using `crate::clock::unix_millis()`.
+fn default_wall_clock_resync_policy() -> WallClockResyncPolicy {
+	#[cfg(not(target_arch = "wasm32"))]
+	if let Ok(val) = std::env::var("VIBE_CLOCK_RESYNC") {
+		let low = val.trim().to_ascii_lowercase();
+		if matches!(low.as_str(), "1" | "true" | "live" | "force") {
+			return WallClockResyncPolicy::ForceLive;
+		}
+		if matches!(low.as_str(), "0" | "false" | "preserve" | "snapshot") {
+			return WallClockResyncPolicy::PreserveSnapshot;
+		}
+	}
+	WallClockResyncPolicy::Auto
+}
+
+/// Resyncs guest wall clock after restoring a VDS1 snapshot using `crate::clock::unix_millis()`
+/// and `VIBE_CLOCK_RESYNC` (`auto` default, `1`/`live`/`force`, or `0`/`preserve`/`snapshot`).
 pub fn resync_wall_clock_on_restore(
 	ram: &mut [u8],
 	cmos: &mut [u8],
@@ -1290,7 +1477,16 @@ pub fn resync_wall_clock_on_restore(
 	cr4: u64,
 	efer: u64,
 ) -> WallClockResyncReport {
-	resync_wall_clock_on_restore_at(ram, cmos, cr0, cr3, cr4, efer, crate::clock::unix_millis())
+	resync_wall_clock_on_restore_with_policy_at(
+		ram,
+		cmos,
+		cr0,
+		cr3,
+		cr4,
+		efer,
+		crate::clock::unix_millis(),
+		default_wall_clock_resync_policy(),
+	)
 }
 
 #[cfg(test)]
@@ -1526,7 +1722,7 @@ mod tests {
 	}
 
 	#[test]
-	fn resync_patches_kuser_shared_data_x64() {
+	fn resync_preserves_nt10_snapshot_clock_by_default_and_supports_force_live() {
 		let mut ram = vec![0u8; 0x8000];
 		let mut cmos = [0u8; 128];
 		cmos[0x0B] = 0x02;
@@ -1548,21 +1744,85 @@ mod tests {
 		ram[pd + pd_idx * 8..pd + pd_idx * 8 + 8].copy_from_slice(&((pt as u64) | 1).to_le_bytes());
 		ram[pt + pt_idx * 8..pt + pt_idx * 8 + 8].copy_from_slice(&((kuser as u64) | 1).to_le_bytes());
 
-		ram[kuser + 0x18..kuser + 0x1C].copy_from_slice(&0x01D0_0000u32.to_le_bytes());
-		ram[kuser + 0x1C..kuser + 0x20].copy_from_slice(&0x01D0_0000u32.to_le_bytes());
+		// Snapshot taken 12 hours earlier.
+		let snap_ms: u64 = 1_798_470_245_000;
+		let live_ms: u64 = snap_ms + 12 * 3_600_000;
+		let snap_ft = unix_millis_to_filetime(snap_ms);
+		ram[kuser + 0x14..kuser + 0x18].copy_from_slice(&(snap_ft as u32).to_le_bytes());
+		ram[kuser + 0x18..kuser + 0x1C].copy_from_slice(&((snap_ft >> 32) as u32).to_le_bytes());
+		ram[kuser + 0x1C..kuser + 0x20].copy_from_slice(&((snap_ft >> 32) as u32).to_le_bytes());
 		ram[kuser + 0x26C..kuser + 0x270].copy_from_slice(&10u32.to_le_bytes());
 		ram[kuser + 0x270..kuser + 0x274].copy_from_slice(&0u32.to_le_bytes());
 
-		let unix_ms: u64 = 1_798_470_245_000;
-		let report = resync_wall_clock_on_restore_at(&mut ram, &mut cmos, 0x8000_0001, pml4 as u64, 0x20, 0x500, unix_ms);
+		// Auto policy preserves NT 10 snapshot clock and anchors rtc_offset_ms to -12h.
+		// Also populates zeroed cmosRam from KUSER_SHARED_DATA.SystemTime (tinyvista pattern).
+		let report = resync_wall_clock_on_restore_at(&mut ram, &mut cmos, 0x8000_0001, pml4 as u64, 0x20, 0x500, live_ms);
+		assert!(report.preserved_snapshot_clock);
 		assert!(report.cmos_updated);
-		assert!(report.kuser_patched);
+		assert!(!report.kuser_patched);
 		assert!(!report.bda_updated);
+		assert_eq!(report.nt_major, Some(10));
+		assert_eq!(report.rtc_offset_ms, -(12 * 3_600_000));
+		assert_eq!(read_u32_le(&ram, (kuser + 0x14) as u64), Some(snap_ft as u32));
+		assert_eq!(cmos_rtc_to_unix_millis(&cmos), Some((snap_ms / 1000) * 1000));
 
-		let ft = unix_millis_to_filetime(unix_ms);
-		assert_eq!(read_u32_le(&ram, (kuser + 0x14) as u64), Some(ft as u32));
-		assert_eq!(read_u32_le(&ram, (kuser + 0x18) as u64), Some((ft >> 32) as u32));
-		assert_eq!(read_u32_le(&ram, (kuser + 0x1C) as u64), Some((ft >> 32) as u32));
+		// ForceLive opt-in still patches KUSER_SHARED_DATA and CMOS to live host UTC.
+		let live_report = resync_wall_clock_on_restore_with_policy_at(
+			&mut ram,
+			&mut cmos,
+			0x8000_0001,
+			pml4 as u64,
+			0x20,
+			0x500,
+			live_ms,
+			WallClockResyncPolicy::ForceLive,
+		);
+		assert!(!live_report.preserved_snapshot_clock);
+		assert!(live_report.cmos_updated);
+		assert!(live_report.kuser_patched);
+		assert_eq!(live_report.rtc_offset_ms, 0);
+		let live_ft = unix_millis_to_filetime(live_ms);
+		assert_eq!(read_u32_le(&ram, (kuser + 0x14) as u64), Some(live_ft as u32));
+		assert_eq!(read_u32_le(&ram, (kuser + 0x18) as u64), Some((live_ft >> 32) as u32));
+		assert_eq!(read_u32_le(&ram, (kuser + 0x1C) as u64), Some((live_ft >> 32) as u32));
+	}
+
+	#[test]
+	fn resync_cmos_roundtrip_and_nt6_preservation() {
+		// 2026-12-28 15:04:05 UTC across BCD 24h, binary 24h, and BCD 12h PM.
+		let unix_ms: u64 = (20_815u64 * 86_400 + 15 * 3600 + 4 * 60 + 5) * 1000;
+		for reg_b in [0x02u8, 0x06, 0x00] {
+			let mut cmos = [0u8; 128];
+			cmos[0x0B] = reg_b;
+			assert!(resync_cmos_rtc(&mut cmos, unix_ms));
+			assert_eq!(cmos_rtc_to_unix_millis(&cmos), Some(unix_ms), "regB={reg_b:#x}");
+		}
+
+		// NT 6.1 (Windows 7) also preserves snapshot clock under Auto policy without overwriting valid CMOS.
+		let mut ram = vec![0u8; 0x8000];
+		let mut cmos = [0u8; 128];
+		cmos[0x0B] = 0x02;
+		let pd = 0x1000usize;
+		let pt = 0x2000usize;
+		let kuser = 0x3000usize;
+		let va = 0xFFDF_0000u32;
+		ram[pd + ((va >> 22) & 0x3FF) as usize * 4..][..4].copy_from_slice(&((pt as u32) | 1).to_le_bytes());
+		ram[pt + ((va >> 12) & 0x3FF) as usize * 4..][..4].copy_from_slice(&((kuser as u32) | 1).to_le_bytes());
+		let snap_ms = unix_ms;
+		let live_ms = unix_ms + 5 * 3_600_000;
+		let ft = unix_millis_to_filetime(snap_ms);
+		ram[kuser + 0x14..kuser + 0x18].copy_from_slice(&(ft as u32).to_le_bytes());
+		ram[kuser + 0x18..kuser + 0x1C].copy_from_slice(&((ft >> 32) as u32).to_le_bytes());
+		ram[kuser + 0x1C..kuser + 0x20].copy_from_slice(&((ft >> 32) as u32).to_le_bytes());
+		ram[kuser + 0x26C..kuser + 0x270].copy_from_slice(&6u32.to_le_bytes());
+		ram[kuser + 0x270..kuser + 0x274].copy_from_slice(&1u32.to_le_bytes());
+		assert!(resync_cmos_rtc(&mut cmos, snap_ms));
+		let report = resync_wall_clock_on_restore_at(&mut ram, &mut cmos, 0x8000_0001, pd as u64, 0, 0, live_ms);
+		assert!(report.preserved_snapshot_clock);
+		assert!(!report.cmos_updated);
+		assert!(!report.kuser_patched);
+		assert_eq!(report.nt_major, Some(6));
+		assert_eq!(report.rtc_offset_ms, -(5 * 3_600_000));
 	}
 
 	#[test]

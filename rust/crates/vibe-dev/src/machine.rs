@@ -3864,7 +3864,8 @@ impl Machine {
 				pci.ensure_dc21x4();
 			}
 		}
-		// Sync CMOS RTC, KUSER_SHARED_DATA.SystemTime, or BDA 0x046C to live host UTC on restore.
+		// Sync CMOS RTC, KUSER_SHARED_DATA.SystemTime, or BDA 0x046C to live host UTC on legacy
+		// guests, or anchor NT 6.0+ guests to their snapshot clock so restore never trips idle timers.
 		let wall_sync = crate::snapshot::resync_wall_clock_on_restore(
 			&mut ram,
 			&mut chip.cmos,
@@ -3873,10 +3874,14 @@ impl Machine {
 			cpu.sys.cr4,
 			cpu.sys.efer,
 		);
+		chip.rtc_offset_ms = wall_sync.rtc_offset_ms;
 		#[cfg(not(target_arch = "wasm32"))]
 		if std::env::var_os("VIBE_CLOCK_DEBUG").is_some() {
 			eprintln!(
-				"[clock-resync] cmos={} kuser={} bda={} cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x}",
+				"[clock-resync] preserved={} nt_major={:?} rtc_offset_s={:.1} cmos={} kuser={} bda={} cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x}",
+				wall_sync.preserved_snapshot_clock,
+				wall_sync.nt_major,
+				wall_sync.rtc_offset_ms as f64 / 1000.0,
 				wall_sync.cmos_updated,
 				wall_sync.kuser_patched,
 				wall_sync.bda_updated,

@@ -386,6 +386,10 @@ pub struct Chipset {
 	refresh: u8,
 	cmos_index: u8,
 	pub cmos: [u8; 128],
+	/// Signed millisecond offset added to host wall clock when serving CMOS RTC reads.
+	/// Set on snapshot restore for NT 6.0+ guests so CMOS time stays continuous with the
+	/// snapshot instead of jumping forward by hours/days and tripping armed idle timers.
+	pub rtc_offset_ms: i64,
 	fdc_dor: u8,
 	fdc_ccr: u8,
 	fdc_cmd: u8,
@@ -411,9 +415,10 @@ fn to_bcd(n: u32) -> u8 {
 	((((n / 10) % 10) << 4) | (n % 10)) as u8
 }
 
-/// Local wall clock (seconds, minutes, hours, weekday 0=Sunday, day, month, year).
-pub fn local_time_pub() -> (u32, u32, u32, u32, u32, u32, u32) {
-	let secs = (crate::clock::wall_ms() / 1000) as i64;
+/// Local wall clock (seconds, minutes, hours, weekday 0=Sunday, day, month, year)
+/// for an explicit Unix epoch millisecond timestamp.
+fn local_time_from_wall_ms(wall_ms: u64) -> (u32, u32, u32, u32, u32, u32, u32) {
+	let secs = (wall_ms / 1000) as i64;
 	let off = utc_offset_secs();
 	let t = secs + off;
 	let days = t.div_euclid(86400);
@@ -432,6 +437,11 @@ pub fn local_time_pub() -> (u32, u32, u32, u32, u32, u32, u32) {
 	let mo = if mp < 10 { mp + 3 } else { mp - 9 };
 	let y = if mo <= 2 { y + 1 } else { y };
 	(s as u32, m as u32, h as u32, wd as u32, d as u32, mo as u32, y as u32)
+}
+
+/// Local wall clock (seconds, minutes, hours, weekday 0=Sunday, day, month, year).
+pub fn local_time_pub() -> (u32, u32, u32, u32, u32, u32, u32) {
+	local_time_from_wall_ms(crate::clock::wall_ms())
 }
 
 fn utc_offset_secs() -> i64 {
@@ -479,6 +489,7 @@ impl Chipset {
 			refresh: 0,
 			cmos_index: 0,
 			cmos: [0; 128],
+			rtc_offset_ms: 0,
 			fdc_dor: 0x0C,
 			fdc_ccr: 0,
 			fdc_cmd: 0,
@@ -1588,7 +1599,8 @@ impl Chipset {
 	}
 
 	fn read_cmos(&mut self, reg: u8) -> u8 {
-		let (s, m, h, wd, d, mo, y) = local_time_pub();
+		let now_ms = (crate::clock::wall_ms() as i128 + self.rtc_offset_ms as i128).max(0) as u64;
+		let (s, m, h, wd, d, mo, y) = local_time_from_wall_ms(now_ms);
 		match reg {
 			0x00 => to_bcd(s),
 			0x02 => to_bcd(m),
@@ -1598,7 +1610,7 @@ impl Chipset {
 			0x08 => to_bcd(mo),
 			0x09 => to_bcd(y % 100),
 			0x0A => {
-				let ms = (crate::clock::wall_ms() % 1000) as u32;
+				let ms = (now_ms % 1000) as u32;
 				(self.cmos[0x0A] & 0x7F) | if ms >= 985 { 0x80 } else { 0 }
 			}
 			0x0C => {
