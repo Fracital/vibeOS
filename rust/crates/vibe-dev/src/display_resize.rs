@@ -2792,14 +2792,17 @@ fn dispatch_shell_step(
 					st.step = ShellStep::Done;
 					return false;
 				}
-				// Omit RDW_UPDATENOW on both 32-bit and 64-bit: a synchronous cross-thread
-				// repaint of Shell_TrayWnd or the desktop stalls inside win32k on tiny10.
+				let is_xp = !saved.is_64bit && matches!(user32_base, 0x7E41_0000 | 0x77D4_0000);
+				// On XP, flush WM_ERASEBKGND synchronously (RDW_ERASENOW) so SysListView32's
+				// old client rect never lingers as a 90-95% black rectangle after mode switch.
+				// Keep RDW_UPDATENOW off on hwnd=0 to avoid stalling on all children or tiny10.
+				let rdw_flags = if is_xp { rdw_shell | RDW_ERASENOW } else { rdw_shell };
 				return dispatch_win32_call(
 					cpu,
 					hw,
 					saved,
 					shell.redraw_window_va,
-					&[0, 0, 0, rdw_shell],
+					&[0, 0, 0, rdw_flags],
 				);
 			}
 			ShellStep::FindTrayNotify => {

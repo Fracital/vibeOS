@@ -64,6 +64,8 @@ pub struct MachineStats {
 	pub aot_written: AtomicU64,
 	/// time spent mapping blocks (relocation patching and making the code executable)
 	pub install_ns: AtomicU64,
+	/// time spent in AOT cache lookup and decode (`find_view_p2` + `decode_code`)
+	pub aot_decode_ns: AtomicU64,
 }
 
 pub static STATS: MachineStats = MachineStats {
@@ -79,6 +81,7 @@ pub static STATS: MachineStats = MachineStats {
 	aot_load_us: AtomicU64::new(0),
 	aot_written: AtomicU64::new(0),
 	install_ns: AtomicU64::new(0),
+	aot_decode_ns: AtomicU64::new(0),
 };
 
 /// One line for logs: retired in blocks against interpreter steps, blocks, flushes.
@@ -96,11 +99,12 @@ pub fn summary() -> String {
 		STATS.compile_ns.load(Ordering::Relaxed) as f64 / 1e6,
 		STATS.flushes.load(Ordering::Relaxed)
 	) + &format!(
-		"; AOT cache: {} records loaded in {:.1} ms, {} blocks mapped from it, {} written; mapping blocks {:.1} ms; worker compile {:.1} ms",
+		"; AOT cache: {} records loaded in {:.1} ms, {} blocks mapped from it, {} written; aot decode {:.1} ms; mapping blocks {:.1} ms; worker compile {:.1} ms",
 		STATS.aot_loaded.load(Ordering::Relaxed),
 		STATS.aot_load_us.load(Ordering::Relaxed) as f64 / 1e3,
 		STATS.aot_hits.load(Ordering::Relaxed),
 		STATS.aot_written.load(Ordering::Relaxed),
+		STATS.aot_decode_ns.load(Ordering::Relaxed) as f64 / 1e6,
 		STATS.install_ns.load(Ordering::Relaxed) as f64 / 1e6,
 		STATS.worker_compile_ns.load(Ordering::Relaxed) as f64 / 1e6
 	)
@@ -488,6 +492,7 @@ pub struct JitExecutor {
 	worker_compile_ns_seen: u64,
 	aot_hits_seen: u64,
 	install_ns_seen: u64,
+	aot_decode_ns_seen: u64,
 	/// Batched interpreter step counter flushed to `STATS.interp_steps` to avoid per-step atomic RMWs.
 	interp_steps_local: u64,
 	/// Batched `execute()` call counter flushed to `STATS.calls`.
@@ -549,7 +554,7 @@ pub struct JitExecutor {
 	hot_jmp_hits: u64,
 	hot_jmp_misses: u64,
 	cpl_switches: u64,
-	/// Cached VIBE_JIT_ARENA_MB limit (None = 512 MiB in 64-bit mode, 384 MiB otherwise)
+	/// Cached VIBE_JIT_ARENA_MB limit (None = 512 MiB in 64-bit mode, 768 MiB otherwise on native hosts, 384 MiB on wasm32)
 	max_arena_bytes: Option<usize>,
 	/// Cached VIBE_PERF_BREAKDOWN=1 flag (zero overhead when false)
 	perf_breakdown: bool,
@@ -689,11 +694,12 @@ impl Drop for JitExecutor {
 		self.write_aot();
 		if self.perf_breakdown {
 			eprintln!(
-				"[jit-breakdown] jit_run_ms={:.3} jit_setup_ms={:.3} jit_post_ms={:.3} jit_aot_write_ms={:.3} jit_total_exec_ms={:.3} jit_calls={} jit_early_none={} jit_retired={}",
+				"[jit-breakdown] jit_run_ms={:.3} jit_setup_ms={:.3} jit_post_ms={:.3} jit_aot_write_ms={:.3} aot_decode_ms={:.3} jit_total_exec_ms={:.3} jit_calls={} jit_early_none={} jit_retired={}",
 				self.perf_run_ns as f64 / 1e6,
 				self.perf_setup_ns as f64 / 1e6,
 				self.perf_post_ns as f64 / 1e6,
 				self.perf_aot_write_ns as f64 / 1e6,
+				self.jit.as_ref().map_or(self.aot_decode_ns_seen, |j| j.stats.aot_decode_ns) as f64 / 1e6,
 				self.perf_total_exec_ns as f64 / 1e6,
 				self.perf_calls,
 				self.perf_early_none,
@@ -852,6 +858,7 @@ impl JitExecutor {
 			worker_compile_ns_seen: 0,
 			aot_hits_seen: 0,
 			install_ns_seen: 0,
+			aot_decode_ns_seen: 0,
 			interp_steps_local: 0,
 			calls_local: 0,
 			jit_insns_local: 0,
@@ -5265,8 +5272,11 @@ impl BlockExecutor for JitExecutor {
 		let max_arena_bytes = self.max_arena_bytes.unwrap_or(match cpu.mode {
 			// Win11 x64 ntoskrnl+win32k exceeds 256 MiB mid-boot; 512 MiB avoids flush thrash.
 			Mode::Bits64 => 512 * 1024 * 1024,
-			// Win10 x86 ntoskrnl+win32k exceeds 192 MiB mid-boot; 384 MiB avoids flush thrash.
+			// Win10 x86 raw AOT cache reaches ~587 MiB; 768 MiB on native hosts avoids flush thrash.
 			// The arena is shared across 16-bit and 32-bit modes; lowering it on Bits16 flushes Win95's 32-bit code.
+			#[cfg(not(target_arch = "wasm32"))]
+			Mode::Bits32 | Mode::Bits16 => 768 * 1024 * 1024,
+			#[cfg(target_arch = "wasm32")]
 			Mode::Bits32 | Mode::Bits16 => 384 * 1024 * 1024,
 		});
 		// Win10 ntoskrnl + win32k boot exceeds 200k live blocks before max_arena_bytes is full.
@@ -5339,6 +5349,7 @@ impl BlockExecutor for JitExecutor {
 			self.blocks_seen = 0;
 			self.compile_ns_seen = 0;
 			self.worker_compile_ns_seen = 0;
+			self.aot_decode_ns_seen = 0;
 			self.mark_all_slots_dirty();
 			self.misses_fast.fill(MissFast::EMPTY);
 			self.last_exec_hit_jit = false;
@@ -5429,7 +5440,7 @@ impl BlockExecutor for JitExecutor {
 			}
 			if self.hot_auto {
 				// On 32-bit guests, keep HOT=64 during cold boots so workers do not flood,
-				// and drop to HOT=16 once a warm AOT cache (>= 16K records) is loaded inside the 384 MiB arena.
+				// and drop to HOT=16 once a warm AOT cache (>= 16K records) is loaded.
 				let warm_32 = mode_bits == 32 && !arena_pressure && self.aot_db.as_ref().is_some_and(|db| db.records >= 16_384);
 				let warm_64 = mode_bits == 64 && !arena_pressure && self.aot_db.as_ref().is_some_and(|db| db.records >= 65_536);
 				// On warm 64-bit guests, BlockCold is 82-84% of all exits at HOT=16; HOT=4 cuts
@@ -6300,6 +6311,11 @@ impl BlockExecutor for JitExecutor {
 		if ins_ns != self.install_ns_seen {
 			STATS.install_ns.store(ins_ns, Ordering::Relaxed);
 			self.install_ns_seen = ins_ns;
+		}
+		let ad_ns = jit.stats.aot_decode_ns;
+		if ad_ns != self.aot_decode_ns_seen {
+			STATS.aot_decode_ns.fetch_add(ad_ns - self.aot_decode_ns_seen, Ordering::Relaxed);
+			self.aot_decode_ns_seen = ad_ns;
 		}
 		let pending_aot = jit.aot_pending();
 		let (b, ns, wns) = (jit.stats.blocks, jit.stats.compile_ns, jit.stats.worker_compile_ns);

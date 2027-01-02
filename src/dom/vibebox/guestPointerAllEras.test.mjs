@@ -454,3 +454,80 @@ test('vibeRustWorker honors vibe_sync_win16_display_cursor return value and gate
 	const queueIdx = pointerCase[0].indexOf('queueMouseIfNeeded(');
 	assert.ok(flushIdx > 0 && queueIdx > flushIdx, 'pending hover move must flush before button-edge queueing');
 });
+
+test('Windows 2000 shifted gptCursorAsync (0x038cd9e8) is detected O(1) and split gpentHmgr pages blank arrow handle', async () => {
+	const { detectGuestKernelMouse } = await import('../../dos/guestMouseSync.ts');
+	const { NtLogicalCursorState, WIN2K_LOGICAL_CURSOR_LAYOUT } = await import('./core/guestCursorState.ts');
+
+	// Verify live win2k.vds.br offset 0x038cd9e8 matches known-offset O(1) detection even with allowLargeScan=false.
+	const win2kRam = new Uint8Array(0x038d0000);
+	const win2kAddr = 0x038cd9e8;
+	seedWin2kWin32k(win2kRam, win2kAddr, 640, 480, 478, 381);
+	const detected = detectGuestKernelMouse(win2kRam, 640, 480, { allowLargeScan: false });
+	assert.deepEqual(detected, {
+		kind: 'winnt-win32k',
+		addr: win2kAddr,
+		screenWidth: 640,
+		screenHeight: 480,
+	});
+
+	// Verify NtLogicalCursorState resolves split gpentHmgr pages (page 0 at 0x5000, page 1 holding
+	// OCR_NORMAL arrow handle 0x0a050113 at 0x7000) via VA 0xa01b0000.
+	const ram = new Uint8Array(0x10000);
+	const pdPa = 0x1000;
+	const ptTablePa = 0x2000;
+	const ptSurfPa = 0x3000;
+	const page0Pa = 0x5000;
+	const page1Pa = 0x7000;
+	const surf0Pa = 0x8000;
+	const surf1Pa = 0x9000;
+	const bitsPa = 0xa000;
+	const tableVa = 0xa01b0000;
+	const surf0Va = 0xe1900000;
+	const surf1Va = 0xe1901000;
+	const bitsVa = 0xe1902000;
+
+	writeU32(ram, pdPa + (tableVa >>> 22) * 4, ptTablePa | 3);
+	writeU32(ram, ptTablePa + ((tableVa >>> 12) & 0x3ff) * 4, page0Pa | 3);
+	writeU32(ram, ptTablePa + (((tableVa + 0x1000) >>> 12) & 0x3ff) * 4, page1Pa | 3);
+	writeU32(ram, pdPa + (surf0Va >>> 22) * 4, ptSurfPa | 3);
+	writeU32(ram, ptSurfPa + ((surf0Va >>> 12) & 0x3ff) * 4, surf0Pa | 3);
+	writeU32(ram, ptSurfPa + ((surf1Va >>> 12) & 0x3ff) * 4, surf1Pa | 3);
+	writeU32(ram, ptSurfPa + ((bitsVa >>> 12) & 0x3ff) * 4, bitsPa | 3);
+
+	const hP0a = 0x4d0500d8;
+	const hP0b = 0x090500e6;
+	const hArrow = 0x0a050113;
+
+	writeU32(ram, page0Pa + 0xd8 * 16, surf0Va);
+	writeU32(ram, page0Pa + 0xd8 * 16 + 8, 0x00054d05);
+	writeU32(ram, surf0Pa, hP0a);
+
+	writeU32(ram, page0Pa + 0xe6 * 16, surf0Va + 0x100);
+	writeU32(ram, page0Pa + 0xe6 * 16 + 8, 0x00050905);
+	writeU32(ram, surf0Pa + 0x100, hP0b);
+
+	writeU32(ram, page1Pa + 0x13 * 16, surf1Va);
+	writeU32(ram, page1Pa + 0x13 * 16 + 8, 0x00050a05);
+	writeU32(ram, surf1Pa, hArrow);
+	// Minimal monochrome 32x64 SURFOBJ (delta=4, cj=256)
+	writeU32(ram, surf1Pa + 0x1c, bitsVa);
+	writeU32(ram, surf1Pa + 0x20, 32);
+	writeU32(ram, surf1Pa + 0x24, 64);
+	writeU32(ram, surf1Pa + 0x28, 256);
+	writeU32(ram, surf1Pa + 0x2c, bitsVa);
+	writeU32(ram, surf1Pa + 0x30, bitsVa);
+	writeU32(ram, surf1Pa + 0x34, 4);
+
+	const state = new NtLogicalCursorState();
+	state.setLayout(WIN2K_LOGICAL_CURSOR_LAYOUT);
+	state.noteCr3(pdPa);
+	// Initialize internal cr3 and exercise findGdiTable + gdiEntryPa + bitmapOf on split pages.
+	state.cr3 = pdPa;
+	const basePa = state.findGdiTable(ram, 0, [hArrow, hP0a, hP0b]);
+	assert.equal(basePa, page0Pa);
+	assert.equal(state.gdiTableVa, tableVa);
+	assert.equal(state.gdiEntryPa(ram, 0, hArrow), page1Pa + 0x13 * 16);
+	const bm = state.bitmapOf(ram, 0, hArrow);
+	assert.deepEqual(bm, { scan0: bitsVa, delta: 4, width: 32, height: 64 });
+});

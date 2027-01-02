@@ -36,7 +36,8 @@ const KNOWN_WINNT4_USER_OFFSETS: readonly number[] = [
 ];
 
 const KNOWN_WINNT_WIN32K_OFFSETS: readonly number[] = [
-	0x039c39e8, // Windows 2000
+	0x038cd9e8, // Windows 2000 (win2k.vds.br h=7d3b0d0c289a, VA 0xa01839e8)
+	0x039c39e8, // Windows 2000 (legacy)
 ];
 
 const KNOWN_WINXP_WIN32K_OFFSETS: readonly number[] = [

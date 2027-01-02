@@ -354,8 +354,10 @@ export class NtLogicalCursorState {
 	private failedSearches = 0;
 	private lastName: string | null = null;
 	private lastLogVa = 0;
-	// GDI handle table, physical, found by votes over the system cursors' mask handles
+	// GDI handle table, physical + virtual + per-page map, found by votes over the system cursors' mask handles
 	private gdiTablePa = -1;
+	private gdiTableVa = 0;
+	private readonly gdiTablePages = new Map<number, number>();
 	private gdiSearched = false;
 	// per CURSOR (system or custom): the mask handle blanked and the bytes it replaced
 	private readonly blanked = new Map<number, { mask: number; saved: BlankedBitmap[] }>();
@@ -382,6 +384,8 @@ export class NtLogicalCursorState {
 		this.lastLogVa = 0;
 		this.reshapePending = false;
 		this.gdiTablePa = -1;
+		this.gdiTableVa = 0;
+		this.gdiTablePages.clear();
 		this.gdiSearched = false;
 		this.blanked.clear();
 		this.customCursors.clear();
@@ -555,22 +559,98 @@ export class NtLogicalCursorState {
 		return { resourceId: id, name, level: 0 };
 	}
 
-	// GDI keeps {pobj, owner, FullUnique | objt << 16 | flags << 24, pUser} per handle; the base
-	// several mask handles agree on is the handle table
-	private findGdiTable(ram: Uint8Array, handles: number[]): number {
+	// GDI keeps {pobj, owner, FullUnique | objt << 16 | flags << 24, pUser} per handle.
+	// gpentHmgr is virtually contiguous in win32k space but may span non-contiguous physical
+	// pages (e.g. Windows 2000 where page 0 is 0x038b0000 and page 1 with arrow/ibeam/wait is
+	// 0x03871000). Track per-page physical addresses and resolve the table VA as well.
+	private findGdiTableVa(ram: Uint8Array, cr4: number, pages: Map<number, number>): number {
+		const first = pages.entries().next();
+		if (first.done) return 0;
+		const [samplePg, samplePa] = first.value;
+		const targetPfn = (samplePa >>> 12) >>> 0;
+		const isPae = (cr4 & 0x20) !== 0;
+		const matchesAll = (baseVa: number): boolean => {
+			for (const [pg, pa] of pages) {
+				if (this.pa(ram, cr4, (baseVa + pg * 0x1000) >>> 0) !== pa) return false;
+			}
+			return true;
+		};
+		if (!isPae) {
+			const pdPa = this.cr3 & ~0xfff;
+			for (let pdeI = 0x280; pdeI < 0x3f0; pdeI++) {
+				const pdeOff = pdPa + pdeI * 4;
+				if (pdeOff + 4 > ram.length) break;
+				const pde = rd32(ram, pdeOff);
+				if ((pde & 1) === 0 || (pde & 0x80) !== 0) continue;
+				const ptPa = pde & ~0xfff;
+				if (ptPa + 4096 > ram.length) continue;
+				for (let pteI = 0; pteI < 1024; pteI++) {
+					const pte = rd32(ram, ptPa + pteI * 4);
+					if ((pte & 1) !== 0 && (pte >>> 12) === targetPfn) {
+						const pageVa = ((pdeI << 22) | (pteI << 12)) >>> 0;
+						const baseVa = (pageVa - samplePg * 0x1000) >>> 0;
+						if (baseVa >= 0xa0000000 && matchesAll(baseVa)) return baseVa;
+					}
+				}
+			}
+		}
+		return 0;
+	}
+
+	private findGdiTable(ram: Uint8Array, cr4: number, handles: number[]): number {
+		this.gdiTableVa = 0;
+		this.gdiTablePages.clear();
 		if (ram.length < 64 || (ram.byteOffset & 3) !== 0) return -1;
-		const want = new Map<number, number>();
-		for (const h of handles) want.set(((h >>> 16) & 0xffff) | (5 << 16), h & 0xffff);
+		const want = new Map<number, number[]>();
+		for (const h of handles) {
+			const key = ((h >>> 16) & 0xffff) | (5 << 16);
+			const idx = h & 0xffff;
+			let list = want.get(key);
+			if (!list) {
+				list = [];
+				want.set(key, list);
+			}
+			if (!list.includes(idx)) list.push(idx);
+		}
 		const i32 = new Int32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2);
 		const votes = new Map<number, number>();
+		const verifiedPages = new Map<number, Map<number, number>>();
 		for (let k = 2; k < i32.length; k++) {
 			const w = i32[k] & 0xffffff;
 			if (((w >>> 16) & 0xff) !== 5) continue;
-			const idx = want.get(w);
-			if (idx === undefined || i32[k - 2] >= 0) continue;
-			const base = ((k - 2) << 2) - idx * 16;
-			if (base >= 0) votes.set(base, (votes.get(base) ?? 0) + 1);
+			const indices = want.get(w);
+			if (indices === undefined || i32[k - 2] >= 0) continue;
+			const entryPa = (k - 2) << 2;
+			const surf = i32[k - 2] >>> 0;
+			const entryObj = this.rv(ram, cr4, surf);
+			for (const idx of indices) {
+				const handle = (((w & 0xffff) << 16) | idx) >>> 0;
+				if ((entryPa & 0xfff) === ((idx & 0xff) * 16) && entryObj === handle) {
+					const pg = idx >>> 8;
+					const pagePa = entryPa & ~0xfff;
+					let pageVotes = verifiedPages.get(pg);
+					if (!pageVotes) {
+						pageVotes = new Map<number, number>();
+						verifiedPages.set(pg, pageVotes);
+					}
+					pageVotes.set(pagePa, (pageVotes.get(pagePa) ?? 0) + 1);
+				}
+				const base = entryPa - idx * 16;
+				if (base >= 0) votes.set(base, (votes.get(base) ?? 0) + 1);
+			}
 		}
+		for (const [pg, pageVotes] of verifiedPages) {
+			let bestPage = -1;
+			let bestCount = 0;
+			for (const [pagePa, n] of pageVotes) {
+				if (n > bestCount) {
+					bestPage = pagePa;
+					bestCount = n;
+				}
+			}
+			if (bestPage >= 0) this.gdiTablePages.set(pg, bestPage);
+		}
+		this.gdiTableVa = this.findGdiTableVa(ram, cr4, this.gdiTablePages);
 		let best = -1;
 		let bestVotes = 1;
 		for (const [base, n] of votes) {
@@ -582,10 +662,26 @@ export class NtLogicalCursorState {
 		return best;
 	}
 
+	private gdiEntryPa(ram: Uint8Array, cr4: number, handle: number): number {
+		const idx = handle & 0xffff;
+		if (this.gdiTableVa !== 0) {
+			const ent = this.pa(ram, cr4, (this.gdiTableVa + idx * 16) >>> 0);
+			if (ent >= 0 && ent + 16 <= ram.length) return ent;
+		}
+		const pagePa = this.gdiTablePages.get(idx >>> 8);
+		if (pagePa !== undefined) {
+			const ent = pagePa + (idx & 0xff) * 16;
+			if (ent + 16 <= ram.length) return ent;
+		}
+		if (this.gdiTablePa < 0) return -1;
+		const ent = this.gdiTablePa + idx * 16;
+		return ent + 16 <= ram.length ? ent : -1;
+	}
+
 	// pvScan0, lDelta and height of the bitmap behind HANDLE, read from its SURFOBJ
 	private bitmapOf(ram: Uint8Array, cr4: number, handle: number): GuestBitmap | null {
-		const ent = this.gdiTablePa + (handle & 0xffff) * 16;
-		if (this.gdiTablePa < 0 || ent + 16 > ram.length) return null;
+		const ent = this.gdiEntryPa(ram, cr4, handle);
+		if (ent < 0) return null;
 		if ((rd32(ram, ent + 8) & 0xffffff) !== (((handle >>> 16) & 0xffff) | (5 << 16))) return null;
 		const surf = rd32(ram, ent);
 		if (surf < 0x80000000 || this.rv(ram, cr4, surf) !== handle >>> 0) return null;
@@ -664,9 +760,9 @@ export class NtLogicalCursorState {
 			if (activeLog > 0) enqueueCursor(activeLog);
 		}
 		if (this.lastLogVa > 0) enqueueCursor(this.lastLogVa);
-		if (pending.length > 0 && this.gdiTablePa < 0 && !this.gdiSearched) {
+		if (pending.length > 0 && this.gdiTablePa < 0 && this.gdiTableVa === 0 && this.gdiTablePages.size === 0 && !this.gdiSearched) {
 			this.gdiSearched = true;
-			this.gdiTablePa = this.findGdiTable(ram, pending.map((c) => c.mask));
+			this.gdiTablePa = this.findGdiTable(ram, cr4, pending.map((c) => c.mask));
 		}
 		let changed = false;
 		for (const c of pending) {
@@ -808,9 +904,9 @@ export class NtLogicalCursorState {
 		if (cached && cached.mask === maskHandle && this.blanked.get(targetCur)?.mask === maskHandle) {
 			return cached.image;
 		}
-		if (this.gdiTablePa < 0 && !this.gdiSearched) {
+		if (this.gdiTablePa < 0 && this.gdiTableVa === 0 && this.gdiTablePages.size === 0 && !this.gdiSearched) {
 			this.gdiSearched = true;
-			this.gdiTablePa = this.findGdiTable(ram, [maskHandle]);
+			this.gdiTablePa = this.findGdiTable(ram, cr4, [maskHandle]);
 		}
 		const mask = this.bitmapOf(ram, cr4, maskHandle);
 		if (!mask) return null;

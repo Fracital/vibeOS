@@ -661,6 +661,81 @@ impl Svga {
 		self.invalidate_render_cache();
 	}
 
+	/// Re-strides the previously committed direct-color framebuffer into the new geometry
+	/// in-place when an orchestrated display resize changes resolution at the same color depth.
+	/// Prevents a full black flash (`vram.fill(0)`) while slow guests repaint, with zero diagonal
+	/// stride shear and zero heap allocation. Newly exposed right/bottom margins are zeroed.
+	fn restride_committed_vram_for_resize(&mut self) -> bool {
+		if !self.resize_hold_active
+			|| !self.has_committed_mode
+			|| self.committed_bpp != self.bpp
+			|| !matches!(self.bpp, 15 | 16 | 24 | 32)
+			|| self.committed_x_offset != 0
+			|| self.committed_y_offset != 0
+		{
+			return false;
+		}
+		let bpp_bytes = self.bytes_per_pixel() as usize;
+		if bpp_bytes == 0 {
+			return false;
+		}
+		let old_w = self.committed_xres as usize;
+		let old_h = self.committed_yres as usize;
+		let old_virt_w = self.committed_virt_width.max(self.committed_xres) as usize;
+		let new_w = self.xres as usize;
+		let new_h = self.yres as usize;
+		let new_virt_w = self.virt_width.max(self.xres) as usize;
+		if old_w == 0 || old_h == 0 || new_w == 0 || new_h == 0 {
+			return false;
+		}
+		let (Some(old_stride), Some(new_stride)) = (
+			old_virt_w.checked_mul(bpp_bytes),
+			new_virt_w.checked_mul(bpp_bytes),
+		) else {
+			return false;
+		};
+		let (Some(old_end), Some(new_end)) = (
+			old_stride.checked_mul(old_h),
+			new_stride.checked_mul(new_h),
+		) else {
+			return false;
+		};
+		if old_end > self.vram.len() || new_end > self.vram.len() {
+			return false;
+		}
+		let copy_h = old_h.min(new_h);
+		let copy_bytes = old_w.min(new_w) * bpp_bytes;
+		if new_stride >= old_stride {
+			// Growing (or same) stride: reverse order guarantees dst >= src and never clobbers unread rows.
+			for y in (0..copy_h).rev() {
+				let src = y * old_stride;
+				let dst = y * new_stride;
+				if src != dst {
+					self.vram.copy_within(src..src + copy_bytes, dst);
+				}
+				if copy_bytes < new_stride {
+					self.vram[dst + copy_bytes..dst + new_stride].fill(0);
+				}
+			}
+		} else {
+			// Shrinking stride: forward order guarantees dst + new_stride <= (y + 1) * old_stride.
+			for y in 0..copy_h {
+				let src = y * old_stride;
+				let dst = y * new_stride;
+				if src != dst {
+					self.vram.copy_within(src..src + copy_bytes, dst);
+				}
+				if copy_bytes < new_stride {
+					self.vram[dst + copy_bytes..dst + new_stride].fill(0);
+				}
+			}
+		}
+		if copy_h < new_h {
+			self.vram[copy_h * new_stride..new_end].fill(0);
+		}
+		true
+	}
+
 	#[inline]
 	pub(crate) fn active_geometry(&self) -> (u32, u32, u32, u32, u32, u32) {
 		if self.has_committed_mode {
@@ -1147,12 +1222,25 @@ impl Svga {
 					self.bank = 0;
 					self.recompute_virt_height();
 					// When an orchestrated display resize holds the committed mode and the guest
-					// re-enables the exact same geometry without DISPI_NOCLEARMEM, preserve VRAM
-					// to avoid a black flash. Geometry/BPP changes still clear VRAM to prevent
-					// diagonal stride shear from the previous mode.
+					// re-enables without DISPI_NOCLEARMEM: preserve VRAM verbatim on same-mode
+					// re-enable, and re-stride row-by-row on same-bpp geometry changes so slow
+					// guests (e.g. WinXP on browser WASM) never flash 95-100% black while repainting
+					// and never show diagonal stride shear. BPP/offset changes or un-orchestrated
+					// mode switches still clear VRAM to zero.
 					if v & DISPI_NOCLEARMEM == 0 && !(self.resize_hold_active && same_committed) {
-						let visible = ((self.virt_width * self.yres * self.bytes_per_pixel()) as usize).min(self.vram.len());
-						self.vram[..visible].fill(0);
+						let restrided = self.restride_committed_vram_for_resize();
+						if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+							eprintln!(
+								"[svga] enable {}x{}x{} from {}x{}x{} hold={} same={} restrided={}",
+								self.xres, self.yres, self.bpp,
+								self.committed_xres, self.committed_yres, self.committed_bpp,
+								self.resize_hold_active, same_committed, restrided
+							);
+						}
+						if !restrided {
+							let visible = ((self.virt_width * self.yres * self.bytes_per_pixel()) as usize).min(self.vram.len());
+							self.vram[..visible].fill(0);
+						}
 					}
 					self.commit_geometry();
 					self.mark_full_dirty();
@@ -3056,15 +3144,36 @@ mod tests {
 		assert_eq!(s.render(&mut out), (800, 600));
 		assert_eq!(out[10 * 800 + 20], rgba(0x3A, 0x6E, 0xA5));
 
-		// Changing geometry (1024x768) without DISPI_NOCLEARMEM must still clear VRAM so old
-		// 800px rows never appear with diagonal stride shear.
+		// Changing geometry (1024x768) at the same bpp under resize hold must re-stride VRAM
+		// cleanly: true pixel (20, 10) stays preserved without black flash, while the old
+		// sheared offset (10 * 800 + 20) stays OPAQUE_BLACK (zero diagonal stride shear).
 		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
 		write_reg(&mut s, DISPI_INDEX_XRES, 1024);
 		write_reg(&mut s, DISPI_INDEX_YRES, 768);
 		write_reg(&mut s, DISPI_INDEX_BPP, 32);
 		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
 		assert_eq!(s.render(&mut out), (1024, 768));
+		assert_eq!(out[10 * 1024 + 20], rgba(0x3A, 0x6E, 0xA5));
 		assert_eq!(out[10 * 800 + 20], OPAQUE_BLACK);
+
+		// Shrinking geometry (800x600) under resize hold also re-strides cleanly with zero shear.
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 800);
+		write_reg(&mut s, DISPI_INDEX_YRES, 600);
+		write_reg(&mut s, DISPI_INDEX_BPP, 32);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		assert_eq!(s.render(&mut out), (800, 600));
+		assert_eq!(out[10 * 800 + 20], rgba(0x3A, 0x6E, 0xA5));
+
+		// Outside resize hold, changing geometry without DISPI_NOCLEARMEM clears VRAM to black.
+		s.set_resize_hold(false);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 640);
+		write_reg(&mut s, DISPI_INDEX_YRES, 480);
+		write_reg(&mut s, DISPI_INDEX_BPP, 32);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		assert_eq!(s.render(&mut out), (640, 480));
+		assert_eq!(out[10 * 640 + 20], OPAQUE_BLACK);
 
 		// import_state must clear any stale resize_hold_active flag.
 		s.import_state(&json!({
@@ -3128,5 +3237,72 @@ mod tests {
 		assert!(!s.is_resize_hold_active());
 		assert!(s.is_active_for_render());
 		assert_eq!(s.active_size(), (640, 480));
+	}
+
+	#[test]
+	fn winxp_resize_sequence_restrides_without_blackout_or_shear() {
+		let mut s = Svga::new(16 << 20);
+		let write_reg = |s: &mut Svga, idx: u16, val: u16| {
+			s.io_write(DISPI_INDEX_PORT, 2, idx as u32);
+			s.io_write(DISPI_DATA_PORT, 2, val as u32);
+		};
+		// Seed 800x600x32 with XP desktop blue (0x00, 0x4E, 0x98) and a corner marker.
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 800);
+		write_reg(&mut s, DISPI_INDEX_YRES, 600);
+		write_reg(&mut s, DISPI_INDEX_BPP, 32);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		for y in 0..600u32 {
+			for x in 0..800u32 {
+				s.lfb_write(4 * (y * 800 + x), &[0x98, 0x4E, 0x00, 0x00]);
+			}
+		}
+		// Marker at (799, 599) and (100, 200).
+		s.lfb_write(4 * (599 * 800 + 799), &[0x11, 0xAA, 0x33, 0x00]);
+		s.lfb_write(4 * (200 * 800 + 100), &[0xCC, 0x77, 0x55, 0x00]);
+		let mut out = Vec::new();
+		assert_eq!(s.render(&mut out), (800, 600));
+
+		s.set_resize_hold(true);
+		// 800x600 -> 816x612 (launch auto-resize).
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 816);
+		write_reg(&mut s, DISPI_INDEX_YRES, 612);
+		write_reg(&mut s, DISPI_INDEX_BPP, 32);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		assert_eq!(s.render(&mut out), (816, 612));
+		assert_eq!(out[200 * 816 + 100], rgba(0x55, 0x77, 0xCC));
+		assert_eq!(out[599 * 816 + 799], rgba(0x33, 0xAA, 0x11));
+		// Entire old 800x600 desktop must stay non-black; newly exposed right margin starts black.
+		assert_eq!(out[300 * 816 + 400], rgba(0x00, 0x4E, 0x98));
+		assert_eq!(out[300 * 816 + 805], OPAQUE_BLACK);
+
+		// 816x612 -> 1280x646 (maximize).
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 1280);
+		write_reg(&mut s, DISPI_INDEX_YRES, 646);
+		write_reg(&mut s, DISPI_INDEX_BPP, 32);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		assert_eq!(s.render(&mut out), (1280, 646));
+		assert_eq!(out[200 * 1280 + 100], rgba(0x55, 0x77, 0xCC));
+		assert_eq!(out[599 * 1280 + 799], rgba(0x33, 0xAA, 0x11));
+
+		// 1280x646 -> 800x600 (restore).
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 800);
+		write_reg(&mut s, DISPI_INDEX_YRES, 600);
+		write_reg(&mut s, DISPI_INDEX_BPP, 32);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		assert_eq!(s.render(&mut out), (800, 600));
+		assert_eq!(out[200 * 800 + 100], rgba(0x55, 0x77, 0xCC));
+		assert_eq!(out[599 * 800 + 799], rgba(0x33, 0xAA, 0x11));
+		assert_eq!(out[300 * 800 + 400], rgba(0x00, 0x4E, 0x98));
+
+		// BPP change (32 -> 16) under resize hold must still clear VRAM.
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_BPP, 16);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		assert_eq!(s.render(&mut out), (800, 600));
+		assert_eq!(out[200 * 800 + 100], OPAQUE_BLACK);
 	}
 }

@@ -37,10 +37,10 @@ const CODE_PAGE2: u8 = 0x80;
 const MAX_HOST_CODE_BYTES: usize = 16 * 1024 * 1024;
 // Legacy shared per-ABI directory cap (used when no guests/<key> segment is present).
 const DEFAULT_MAX_CACHE_MB: u64 = 512;
-// Per-guest cap inside guests/<key>/<mode>/v<ver>/ (512 MiB holds Win11 x64 boot without self-eviction).
-const DEFAULT_MAX_GUEST_CACHE_MB: u64 = 512;
+// Per-guest cap inside guests/<key>/<mode>/v<ver>/ (1024 MiB holds uncompressed CODE_RAW Win10/Win11 boots without self-eviction).
+const DEFAULT_MAX_GUEST_CACHE_MB: u64 = 1024;
 // Cross-guest cap across guests/*/*/v<ver>/ for a single codegen version.
-const DEFAULT_MAX_TOTAL_CACHE_MB: u64 = 2048;
+const DEFAULT_MAX_TOTAL_CACHE_MB: u64 = 4096;
 const GUESTS_DIR_NAME: &str = "guests";
 // Cap distinct byte versions persisted per Idx in one session (prevents PatchGuard pool churn).
 const MAX_SESSION_VERSIONS_PER_IDX: u8 = 2;
@@ -631,12 +631,9 @@ impl<'a> Rd<'a> {
 }
 
 fn encode_record_code(code: &[u8]) -> (u8, std::borrow::Cow<'_, [u8]>) {
-	let z = miniz_oxide::deflate::compress_to_vec(code, 1);
-	if z.len() < code.len() {
-		(CODE_DEFLATE, std::borrow::Cow::Owned(z))
-	} else {
-		(CODE_RAW, std::borrow::Cow::Borrowed(code))
-	}
+	// Store newly written records uncompressed so from_aot() borrows directly from the mmap
+	// with zero per-block inflate overhead. Readers still accept legacy CODE_DEFLATE records.
+	(CODE_RAW, std::borrow::Cow::Borrowed(code))
 }
 
 fn read_record_tail<'a>(r: &mut Rd<'a>, off: u16, code_len: u16, bytes: &'a [u8], is_v3: bool) -> Option<CandView<'a>> {
@@ -746,6 +743,17 @@ fn write_record_with_code(out: &mut Vec<u8>, rec: &Record, flags: u8, payload: &
 #[cfg(test)]
 fn write_record(out: &mut Vec<u8>, rec: &Record) {
 	let (flags, payload) = encode_record_code(&rec.cand.block.code);
+	write_record_with_code(out, rec, flags, &payload);
+}
+
+#[cfg(test)]
+fn write_record_deflated(out: &mut Vec<u8>, rec: &Record) {
+	let z = miniz_oxide::deflate::compress_to_vec(&rec.cand.block.code, 1);
+	let (flags, payload) = if z.len() < rec.cand.block.code.len() {
+		(CODE_DEFLATE, std::borrow::Cow::Owned(z))
+	} else {
+		(CODE_RAW, std::borrow::Cow::Borrowed(rec.cand.block.code.as_slice()))
+	};
 	write_record_with_code(out, rec, flags, &payload);
 }
 
@@ -1277,7 +1285,7 @@ mod tests {
 		out.extend_from_slice(MAGIC);
 		out.extend_from_slice(&ver.to_le_bytes());
 		let off = out.len() as u32;
-		write_record(&mut out, &rec);
+		write_record_deflated(&mut out, &rec);
 		let at = out.len() as u64;
 		for v in [rec.idx.rip, rec.idx.cs_base] {
 			out.extend_from_slice(&v.to_le_bytes());
@@ -1297,7 +1305,9 @@ mod tests {
 		assert_eq!(view.bytes, &[0x55, 0x89, 0xE5]);
 		assert!(view.code_compressed);
 		assert!(view.code.len() < code.len());
-		assert_eq!(view.decode_code().unwrap().as_ref(), code.as_slice());
+		let decoded = view.decode_code().unwrap();
+		assert!(matches!(decoded, std::borrow::Cow::Owned(_)));
+		assert_eq!(decoded.as_ref(), code.as_slice());
 		assert_eq!(view.align, 16);
 		assert_eq!(view.len, 2);
 		assert_eq!(view.slots_len(), 2);
@@ -1323,6 +1333,44 @@ mod tests {
 		let mut bad_slot_buf = Vec::new();
 		write_record(&mut bad_slot_buf, &bad_slot_rec);
 		assert!(read_record_view(&mut Rd { b: &bad_slot_buf, p: 0 }, true).is_none());
+	}
+
+	#[test]
+	fn write_uses_code_raw_and_decode_code_borrows_mmap() {
+		let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+		let dir = std::env::temp_dir().join(format!("vibe-jit-aot-raw-{}-{unique}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		let _guard = TempDir(dir.clone());
+
+		let ver = 0xDEAD_BEEF_CAFE_0001u64;
+		let key = Key { rip: 0x3000, cs_base: 0, page: 0, mode: 2, cs_limit: 0xFFFF_FFFF, ss_big: 1 };
+		// Highly compressible payload so deflate would have shrunk it if enabled.
+		let code = vec![0x90u8; 256];
+		let relocs = vec![(0u32, crate::compile::RELOC_SLOT, 0u32)];
+		let slots = vec![Some(0x4000u64)];
+		let rec = Record::new(&key, 0, 3, &[0x55, 0x89, 0xE5], &[], &CompiledBlock {
+			code: code.clone(),
+			align: 16,
+			relocs: relocs.clone(),
+			slots: slots.clone(),
+			len: 1,
+		});
+
+		let db = Db::open(&dir, ver);
+		let seg_path = db.write(std::slice::from_ref(&rec)).unwrap().expect("expected segment path");
+		assert!(seg_path.exists());
+
+		let db2 = Db::open(&dir, ver);
+		let view = db2.find_view(&key, |o, b| o == 0 && b == [0x55, 0x89, 0xE5]).expect("expected view");
+		assert!(!view.code_compressed, "new records must be stored uncompressed (CODE_RAW)");
+		assert_eq!(view.code.len(), code.len());
+		let decoded = view.decode_code().expect("expected decoded code");
+		assert!(matches!(decoded, std::borrow::Cow::Borrowed(_)), "CODE_RAW must borrow directly from mmap");
+		assert_eq!(decoded.as_ref(), code.as_slice());
+		let seg_range = db2.segs[0].as_ptr_range();
+		assert!(seg_range.contains(&decoded.as_ptr()));
+		assert_eq!(view.relocs().collect::<Vec<_>>(), relocs);
+		assert_eq!(view.slots().collect::<Vec<_>>(), slots);
 	}
 
 	#[test]

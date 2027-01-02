@@ -2899,6 +2899,8 @@ pub struct NtLogicalCursorSuppressor {
 	log_searched: bool,
 	log_failed_scans: u32,
 	gdi_table_pa: Option<usize>,
+	gdi_table_va: Option<u32>,
+	gdi_table_pages: HashMap<usize, usize>,
 	gdi_searched: bool,
 	blanked: HashMap<u32, (u32, u32, Vec<NtBlankedBitmap>)>,
 	decoded_cursors: HashMap<u32, (u32, u32, i32, i32, Vec<u8>)>,
@@ -3252,45 +3254,185 @@ impl NtLogicalCursorSuppressor {
 		}
 	}
 
-	fn find_gdi_table(ram: &[u8], handles: &[u32]) -> Option<usize> {
+	fn find_gdi_table_va(
+		ram: &[u8],
+		root: PageRoot,
+		pages: &HashMap<usize, usize>,
+	) -> Option<u32> {
+		let (&sample_pg, &sample_pa) = pages.iter().next()?;
+		let target_pfn = (sample_pa >> 12) as u32;
+		let words = ram.len() >> 2;
+		let matches_all = |base_va: u32| -> bool {
+			pages.iter().all(|(&pg, &pa)| {
+				let va = base_va.wrapping_add((pg as u32).wrapping_mul(0x1000));
+				translate_session_va(ram, root, va, 0) == Some(pa)
+			})
+		};
+		// Scan win32k / session space first (skipping 0x8000_0000..0x9FFF_FFFF KSEG0 direct map).
+		match root.mode {
+			PageMode::P32 => {
+				for pde_i in 0x280u32..0x3F0u32 {
+					let pde_idx = (root.root_pa >> 2) + pde_i as usize;
+					if pde_idx >= words {
+						break;
+					}
+					let pde = r32_ram(ram, pde_idx);
+					if (pde & 1) == 0 || (pde & 0x80) != 0 {
+						continue;
+					}
+					let pt_base = ((pde & !0xFFF) as usize) >> 2;
+					if pt_base + 1024 > words {
+						continue;
+					}
+					for pte_i in 0..1024u32 {
+						let pte = r32_ram(ram, pt_base + pte_i as usize);
+						if (pte & 1) != 0 && (pte >> 12) == target_pfn {
+							let page_va = (pde_i << 22) | (pte_i << 12);
+							let base_va = page_va.wrapping_sub((sample_pg as u32).wrapping_mul(0x1000));
+							if base_va >= 0xA000_0000 && matches_all(base_va) {
+								return Some(base_va);
+							}
+						}
+					}
+				}
+			}
+			PageMode::Pae => {
+				let quad_base = root.quad << 30;
+				if quad_base >= 0x8000_0000 {
+					for pde_i in 0u32..512u32 {
+						let va_hi_part = quad_base | (pde_i << 21);
+						if !(0xA000_0000..0xFC00_0000).contains(&va_hi_part) {
+							continue;
+						}
+						let e2 = (root.root_pa >> 2) + (pde_i as usize) * 2;
+						if e2 + 1 >= words {
+							break;
+						}
+						let pde_lo = r32_ram(ram, e2);
+						let pde_hi = r32_ram(ram, e2 + 1);
+						if (pde_lo & 1) == 0 || (pde_hi & 0x000F_FFFF) != 0 || (pde_lo & 0x80) != 0 {
+							continue;
+						}
+						let pt_base = ((pde_lo & !0xFFF) as usize) >> 2;
+						if pt_base + 1024 > words {
+							continue;
+						}
+						for pte_i in 0..512u32 {
+							let pte_lo = r32_ram(ram, pt_base + (pte_i as usize) * 2);
+							let pte_hi = r32_ram(ram, pt_base + (pte_i as usize) * 2 + 1);
+							if (pte_lo & 1) != 0 && (pte_hi & 0x000F_FFFF) == 0 && (pte_lo >> 12) == target_pfn {
+								let page_va = va_hi_part | (pte_i << 12);
+								let base_va = page_va.wrapping_sub((sample_pg as u32).wrapping_mul(0x1000));
+								if base_va >= 0xA000_0000 && matches_all(base_va) {
+									return Some(base_va);
+								}
+							}
+						}
+					}
+				}
+			}
+			PageMode::X64 => {}
+		}
+		None
+	}
+
+	fn find_gdi_table(
+		ram: &[u8],
+		root: PageRoot,
+		handles: &[u32],
+	) -> (Option<usize>, Option<u32>, HashMap<usize, usize>) {
 		let words = ram.len() >> 2;
 		if words < 16 || handles.is_empty() {
-			return None;
+			return (None, None, HashMap::new());
 		}
-		let mut want = HashMap::new();
+		let mut want: HashMap<u32, Vec<usize>> = HashMap::new();
 		for &h in handles {
-			want.insert(((h >> 16) & 0xFFFF) | (5 << 16), (h & 0xFFFF) as usize);
+			let idx = (h & 0xFFFF) as usize;
+			let key = ((h >> 16) & 0xFFFF) | (5 << 16);
+			let list = want.entry(key).or_default();
+			if !list.contains(&idx) {
+				list.push(idx);
+			}
 		}
 		let mut votes: HashMap<usize, u32> = HashMap::new();
+		let mut verified_pages: HashMap<usize, HashMap<usize, u32>> = HashMap::new();
 		for k in 2..words {
 			let w = r32_ram(ram, k) & 0x00FF_FFFF;
 			if ((w >> 16) & 0xFF) != 5 {
 				continue;
 			}
-			let Some(&idx) = want.get(&w) else {
+			let Some(indices) = want.get(&w) else {
 				continue;
 			};
 			// pobj at k - 2 must be a kernel pointer (>= 0x80000000)
-			if r32_ram(ram, k - 2) < 0x8000_0000 {
+			let surf = r32_ram(ram, k - 2);
+			if surf < 0x8000_0000 {
 				continue;
 			}
 			let entry_pa = (k - 2) << 2;
-			if let Some(base) = entry_pa.checked_sub(idx * 16) {
-				*votes.entry(base).or_insert(0) += 1;
+			let entry_obj = Self::r32_va(ram, root, surf);
+			for &idx in indices {
+				let handle = ((w & 0xFFFF) << 16) | (idx as u32);
+				if (entry_pa & 0xFFF) == ((idx & 0xFF) * 16) && entry_obj == Some(handle) {
+					let pg = idx >> 8;
+					let page_pa = entry_pa & !0xFFF;
+					*verified_pages.entry(pg).or_default().entry(page_pa).or_insert(0) += 1;
+				}
+				if let Some(base) = entry_pa.checked_sub(idx * 16) {
+					*votes.entry(base).or_insert(0) += 1;
+				}
 			}
 		}
-		votes
+		let mut pages = HashMap::new();
+		for (pg, candidates) in verified_pages {
+			if let Some((&page_pa, _)) = candidates.iter().max_by_key(|&(_, n)| n) {
+				pages.insert(pg, page_pa);
+			}
+		}
+		let base_pa = votes
 			.into_iter()
 			.filter(|&(_, n)| n >= 2)
 			.max_by_key(|&(_, n)| n)
-			.map(|(base, _)| base)
+			.map(|(base, _)| base);
+		let table_va = Self::find_gdi_table_va(ram, root, &pages);
+		(base_pa, table_va, pages)
 	}
 
-	fn bitmap_of(ram: &[u8], root: PageRoot, gdi_table_pa: usize, handle: u32) -> Option<NtGuestBitmap> {
-		let ent = gdi_table_pa + ((handle & 0xFFFF) as usize) * 16;
-		if ent + 16 > ram.len() {
-			return None;
+	fn gdi_entry_pa(
+		ram: &[u8],
+		root: PageRoot,
+		gdi_table_pa: Option<usize>,
+		gdi_table_va: Option<u32>,
+		gdi_table_pages: &HashMap<usize, usize>,
+		handle: u32,
+	) -> Option<usize> {
+		let idx = (handle & 0xFFFF) as usize;
+		if let Some(table_va) = gdi_table_va {
+			if let Some(ent) = translate_session_va(ram, root, table_va.wrapping_add((idx as u32) * 16), 0) {
+				if ent + 16 <= ram.len() {
+					return Some(ent);
+				}
+			}
 		}
+		if let Some(&page_pa) = gdi_table_pages.get(&(idx >> 8)) {
+			let ent = page_pa + (idx & 0xFF) * 16;
+			if ent + 16 <= ram.len() {
+				return Some(ent);
+			}
+		}
+		let ent = gdi_table_pa? + idx * 16;
+		(ent + 16 <= ram.len()).then_some(ent)
+	}
+
+	fn bitmap_of(
+		ram: &[u8],
+		root: PageRoot,
+		gdi_table_pa: Option<usize>,
+		gdi_table_va: Option<u32>,
+		gdi_table_pages: &HashMap<usize, usize>,
+		handle: u32,
+	) -> Option<NtGuestBitmap> {
+		let ent = Self::gdi_entry_pa(ram, root, gdi_table_pa, gdi_table_va, gdi_table_pages, handle)?;
 		let entry_type = u32::from_le_bytes(ram[ent + 8..ent + 12].try_into().unwrap()) & 0x00FF_FFFF;
 		if entry_type != (((handle >> 16) & 0xFFFF) | (5 << 16)) {
 			return None;
@@ -3564,23 +3706,29 @@ impl NtLogicalCursorSuppressor {
 			return self.blanked.len();
 		}
 
-		if self.gdi_table_pa.is_none() && !self.gdi_searched {
+		if self.gdi_table_pa.is_none() && self.gdi_table_va.is_none() && self.gdi_table_pages.is_empty() && !self.gdi_searched {
 			let handles: Vec<u32> = pending.iter().map(|&(_, m, _, _)| m).collect();
-			self.gdi_table_pa = Self::find_gdi_table(ram, &handles);
-			if self.gdi_table_pa.is_some() {
+			let (base_pa, table_va, pages) = Self::find_gdi_table(ram, root, &handles);
+			self.gdi_table_pa = base_pa;
+			self.gdi_table_va = table_va;
+			self.gdi_table_pages = pages;
+			if self.gdi_table_pa.is_some() || self.gdi_table_va.is_some() || !self.gdi_table_pages.is_empty() {
 				self.gdi_searched = true;
 			}
 		}
-		let Some(gdi_table_pa) = self.gdi_table_pa else {
+		if self.gdi_table_pa.is_none() && self.gdi_table_va.is_none() && self.gdi_table_pages.is_empty() {
 			return 0;
-		};
+		}
+		let gdi_table_pa = self.gdi_table_pa;
+		let gdi_table_va = self.gdi_table_va;
+		let gdi_table_pages = &self.gdi_table_pages;
 
 		let mut changed = false;
 		for (cur_va, mask_h, color_h, alpha_h) in pending {
 			// If mask/color were already blanked before Win2k lazily attached hbmAlpha,
 			// blank only the new hbmAlpha so saved mask/color originals stay intact.
 			if alpha_h != 0 && self.blanked.get(&cur_va).is_some_and(|&(m, a, _)| m == mask_h && a == 0) {
-				if let Some(alpha_bm) = Self::bitmap_of(ram, root, gdi_table_pa, alpha_h) {
+				if let Some(alpha_bm) = Self::bitmap_of(ram, root, gdi_table_pa, gdi_table_va, gdi_table_pages, alpha_h) {
 					if let Some(sa) = Self::fill_bitmap(ram, root, alpha_bm, alpha_bm.height as usize, 0x00, 0x00) {
 						if let Some(entry) = self.blanked.get_mut(&cur_va) {
 							entry.1 = alpha_h;
@@ -3591,7 +3739,7 @@ impl NtLogicalCursorSuppressor {
 				}
 				continue;
 			}
-			let Some(mask_bm) = Self::bitmap_of(ram, root, gdi_table_pa, mask_h) else {
+			let Some(mask_bm) = Self::bitmap_of(ram, root, gdi_table_pa, gdi_table_va, gdi_table_pages, mask_h) else {
 				continue;
 			};
 			let mut saved = Vec::new();
@@ -3603,7 +3751,7 @@ impl NtLogicalCursorSuppressor {
 					false
 				}
 			} else {
-				let color_bm = Self::bitmap_of(ram, root, gdi_table_pa, color_h);
+				let color_bm = Self::bitmap_of(ram, root, gdi_table_pa, gdi_table_va, gdi_table_pages, color_h);
 				let s1 = Self::fill_bitmap(ram, root, mask_bm, mask_bm.height as usize, 0xFF, 0xFF);
 				let s2 = color_bm.and_then(|cb| Self::fill_bitmap(ram, root, cb, cb.height as usize, 0x00, 0x00));
 				let ok = s1.is_some() && s2.is_some();
@@ -3616,7 +3764,7 @@ impl NtLogicalCursorSuppressor {
 				ok
 			};
 			if alpha_h != 0 {
-				let sa = Self::bitmap_of(ram, root, gdi_table_pa, alpha_h)
+				let sa = Self::bitmap_of(ram, root, gdi_table_pa, gdi_table_va, gdi_table_pages, alpha_h)
 					.and_then(|alpha_bm| Self::fill_bitmap(ram, root, alpha_bm, alpha_bm.height as usize, 0x00, 0x00));
 				if let Some(s) = sa {
 					saved.push(s);
@@ -9620,6 +9768,66 @@ mod tests {
 		assert_eq!(
 			NtLogicalCursorSuppressor::cursor_id(&ram, root, WIN2K_LOGICAL_LAYOUT, cur_va),
 			Some(OCR_FIRST)
+		);
+	}
+
+	#[test]
+	fn nt_logical_cursor_suppressor_resolves_split_gdi_table_pages() {
+		// Reproduces Windows 2000 win2k.vds where gpentHmgr (VA 0xa01b0000) spans non-contiguous
+		// physical pages: page 0 (indices 0x000..0x0FF) at 0x5000 and page 1 (0x100..0x1FF,
+		// holding OCR_NORMAL arrow handle 0x0a050113) at 0x7000.
+		let mut ram = vec![0u8; 0x10000];
+		let pd_pa = 0x1000usize;
+		let pt_pa = 0x2000usize;
+		let page0_pa = 0x5000usize;
+		let page1_pa = 0x7000usize;
+		let surf0_pa = 0x8000usize;
+		let surf1_pa = 0x9000usize;
+		let table_va = 0xA01B_0000u32;
+		let surf0_va = 0xE190_0000u32;
+		let surf1_va = 0xE190_1000u32;
+		let pt_surf_pa = 0x3000usize;
+
+		// Map VA 0xa01b0000 -> PA 0x5000 and VA 0xa01b1000 -> PA 0x7000.
+		w32_ram(&mut ram, (pd_pa >> 2) + (table_va >> 22) as usize, (pt_pa as u32) | 0x3);
+		w32_ram(&mut ram, (pt_pa >> 2) + (((table_va >> 12) & 0x3FF) as usize), (page0_pa as u32) | 0x3);
+		w32_ram(&mut ram, (pt_pa >> 2) + ((((table_va + 0x1000) >> 12) & 0x3FF) as usize), (page1_pa as u32) | 0x3);
+		// Map SURFOBJ pages.
+		w32_ram(&mut ram, (pd_pa >> 2) + (surf0_va >> 22) as usize, (pt_surf_pa as u32) | 0x3);
+		w32_ram(&mut ram, (pt_surf_pa >> 2) + (((surf0_va >> 12) & 0x3FF) as usize), (surf0_pa as u32) | 0x3);
+		w32_ram(&mut ram, (pt_surf_pa >> 2) + (((surf1_va >> 12) & 0x3FF) as usize), (surf1_pa as u32) | 0x3);
+
+		// Two page-0 handles (0x4d0500d8, 0x090500e6) and one page-1 arrow handle (0x0a050113).
+		let h_p0a = 0x4D05_00D8u32;
+		let h_p0b = 0x0905_00E6u32;
+		let h_p1 = 0x0A05_0113u32;
+
+		w32_ram(&mut ram, (page0_pa + 0xD8 * 16) >> 2, surf0_va);
+		w32_ram(&mut ram, (page0_pa + 0xD8 * 16 + 8) >> 2, 0x0005_4D05);
+		w32_ram(&mut ram, (surf0_pa) >> 2, h_p0a);
+
+		w32_ram(&mut ram, (page0_pa + 0xE6 * 16) >> 2, surf0_va + 0x100);
+		w32_ram(&mut ram, (page0_pa + 0xE6 * 16 + 8) >> 2, 0x0005_0905);
+		w32_ram(&mut ram, (surf0_pa + 0x100) >> 2, h_p0b);
+
+		w32_ram(&mut ram, (page1_pa + 0x13 * 16) >> 2, surf1_va);
+		w32_ram(&mut ram, (page1_pa + 0x13 * 16 + 8) >> 2, 0x0005_0A05);
+		w32_ram(&mut ram, (surf1_pa) >> 2, h_p1);
+
+		let root = PageRoot { mode: PageMode::P32, root_pa: pd_pa, quad: 0 };
+		let (base_pa, found_va, pages) =
+			NtLogicalCursorSuppressor::find_gdi_table(&ram, root, &[h_p1, h_p0a, h_p0b]);
+		assert_eq!(base_pa, Some(page0_pa));
+		assert_eq!(found_va, Some(table_va));
+		assert_eq!(pages.get(&0), Some(&page0_pa));
+		assert_eq!(pages.get(&1), Some(&page1_pa));
+		assert_eq!(
+			NtLogicalCursorSuppressor::gdi_entry_pa(&ram, root, base_pa, found_va, &pages, h_p1),
+			Some(page1_pa + 0x13 * 16)
+		);
+		assert_eq!(
+			NtLogicalCursorSuppressor::gdi_entry_pa(&ram, root, base_pa, found_va, &pages, h_p0a),
+			Some(page0_pa + 0xD8 * 16)
 		);
 	}
 

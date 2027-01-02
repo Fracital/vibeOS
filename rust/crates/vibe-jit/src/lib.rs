@@ -3093,6 +3093,8 @@ pub struct Stats {
 	pub translate_ns: u64,
 	pub codegen_ns: u64,
 	pub finalize_ns: u64,
+	/// machine mode: time spent in AOT cache lookup and decode (`find_view_p2` + `decode_code`)
+	pub aot_decode_ns: u64,
 	/// machine mode: blocks mapped from the AOT cache instead of compiled
 	pub aot_hits: u64,
 }
@@ -4166,6 +4168,7 @@ impl Jit {
 		let mut stack_buf = [0u8; 4096];
 		let mut heap_buf = Vec::new();
 		let mut p2_phys: Option<u64> = None;
+		let t_decode = std::time::Instant::now();
 		let c = db.find_view_p2(
 			&key,
 			|off, bytes| {
@@ -4207,11 +4210,18 @@ impl Jit {
 				p2_phys = Some(phys2);
 				true
 			},
-		)?;
+		);
+		let Some(c) = c else {
+			self.stats.aot_decode_ns += t_decode.elapsed().as_nanos() as u64;
+			return None;
+		};
 		if p2_phys.is_some_and(|p2| self.is_volatile_page(p2)) {
+			self.stats.aot_decode_ns += t_decode.elapsed().as_nanos() as u64;
 			return None;
 		}
-		let code = c.decode_code()?;
+		let code = c.decode_code();
+		self.stats.aot_decode_ns += t_decode.elapsed().as_nanos() as u64;
+		let code = code?;
 		self.stats.aot_hits += 1;
 		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.to_vec(), page_2: p2_phys, bytes_2: c.bytes_2.to_vec(), no_aot: false };
 		Some(self.install_raw(st, key, &code, c.align, c.len, c.slots_len(), c.relocs(), c.slots(), Some(page), None))

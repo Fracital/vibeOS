@@ -46,7 +46,8 @@ const KNOWN_WINNT4_USER_OFFSETS: &[usize] = &[
 ];
 
 const KNOWN_WINNT_WIN32K_OFFSETS: &[usize] = &[
-	0x039c_39e8, // Windows 2000
+	0x038c_d9e8, // Windows 2000 (win2k.vds.br h=7d3b0d0c289a, VA 0xa01839e8)
+	0x039c_39e8, // Windows 2000 (legacy)
 ];
 
 const KNOWN_WINXP_WIN32K_OFFSETS: &[usize] = &[
