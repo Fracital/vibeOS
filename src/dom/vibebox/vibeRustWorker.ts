@@ -858,7 +858,10 @@ function maybeNudgeEraseBakedCursor(): void {
 	// Absolute transports (1..4: Win32kHle, VBoxVmmDev, VmMouse, UsbTablet) and Ps2Aux (5)
 	// take vibe_mouse_move_abs directly; SerialMouse (6) / InPortMouse (7) on Win 1.x/2.x/3.x
 	// nudge via GuestKernelMouseSync so DISPLAY.DRV erases the baked centered cursor.
-	if (tr >= 1 && tr <= 5 && x.vibe_mouse_move_abs) {
+	if (tr === 5 && cursorEraSet === 'win9x' && !isWinCeGuest()) {
+		needsCursorEraseNudge = false;
+		pointer.pointer(nx, cy, 0);
+	} else if (tr >= 1 && tr <= 5 && x.vibe_mouse_move_abs) {
 		needsCursorEraseNudge = false;
 		x.vibe_mouse_move_abs(h, nx, cy, 0);
 	} else if (tr === 6 || tr === 7) {
@@ -1838,7 +1841,7 @@ function applyPointer(mx: number, my: number, buttons: number): void {
 	// Rust's MouseRouter::move_abs directly instead of scanning all guest RAM in JS.
 	const tr = x.vibe_mouse_transport?.(h) ?? 0;
 	const isAbsoluteTransport = tr === 1 || tr === 2 || tr === 3 || tr === 4 || tr === 8;
-	const skipKernelSync = isAbsoluteTransport || cursorEraSet === 'win9x' || shouldSkipLegacyCursorScan();
+	const skipKernelSync = isAbsoluteTransport || isWinCeGuest() || shouldSkipLegacyCursorScan();
 	if (skipKernelSync && x.vibe_mouse_move_abs) {
 		if (!isAbsoluteTransport && moved && btnChanged) {
 			// Keep button transitions separate from motion on relative/fallback paths so clicks never drag.

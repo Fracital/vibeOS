@@ -19,9 +19,11 @@ const KNOWN_WIN16_USER_OFFSETS: readonly number[] = [
 	0x00045737, // Windows 3.1
 	0x00426736, // Windows 98 SE (win98se-mister snapshot 2027-01-01)
 	0x0044f596, // Windows 98 SE
+	0x0108a0d4, // Windows 95 (snapshot 2027-01-01)
 	0x011d40d4, // Windows 95
 	0x011d90d4, // Windows 95 (regenerated snapshot)
-	0x01e1a596, // Windows ME
+	0x01e1a596, // Windows ME (legacy)
+	0x01e2e596, // Windows ME (Wave 20 teal snapshot 2027-01-02)
 ];
 
 const KNOWN_WINNT31_GPSI_OFFSETS: readonly number[] = [

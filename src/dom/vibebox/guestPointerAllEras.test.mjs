@@ -382,3 +382,49 @@ test('hotspot clamping prevents out-of-bounds hotX/hotY in cursorImage reports',
 	assert.equal(clamped.hotY, 0);
 	assert.equal(pointer['buildCursorImage'](42, { width: 0, height: 16, hotX: 0, hotY: 0, rgba: null }), null);
 });
+
+test('WinME (0x01e2e596) and relocated Win9x ptCursor sync land on exact Start button pixel via 1-count nudge', () => {
+	// Known Wave 20 WinME offset (0x01e2e596, initial ptCursor 254,426)
+	const winmeAddr = 0x01e2e596;
+	const ram = new Uint8Array(winmeAddr + 64);
+	seedWin16User(ram, winmeAddr, 640, 480, 254, 426);
+	const { core, events } = createCore(ram, { width: 640, height: 480 });
+	const pointer = new RustGuestPointer(core);
+
+	pointer.pointer(28, 466, 1);
+	assert.equal(pointer.kernelTarget(), 'win16-user');
+	assert.equal(events.abs.length, 0, 'must use kernel-RAM sync instead of relative PS/2 fallback');
+	assert.deepEqual(events.deltas, [{ dx: 1, dy: 0, buttons: 1 }]);
+	assert.deepEqual(events.setPos, [{ x: 28, y: 466 }]);
+	const dv = new DataView(ram.buffer);
+	assert.equal(dv.getInt16(winmeAddr, true), 27);
+	assert.equal(dv.getInt16(winmeAddr + 2, true), 466);
+
+	// Relocated Win9x ptCursor (not in KNOWN_WIN16_USER_OFFSETS) falls back to full scan
+	const relocatedAddr = 0x00021234;
+	const relRam = new Uint8Array(256 * 1024);
+	seedWin16User(relRam, relocatedAddr, 640, 480, 254, 426);
+	const rel = createCore(relRam, { width: 640, height: 480 });
+	const relPointer = new RustGuestPointer(rel.core);
+
+	relPointer.pointer(28, 466, 1);
+	assert.equal(relPointer.kernelTarget(), 'win16-user');
+	assert.equal(rel.events.abs.length, 0);
+	assert.deepEqual(rel.events.deltas, [{ dx: 1, dy: 0, buttons: 1 }]);
+	assert.deepEqual(rel.events.setPos, [{ x: 28, y: 466 }]);
+	const relDv = new DataView(relRam.buffer);
+	assert.equal(relDv.getInt16(relocatedAddr, true), 27);
+	assert.equal(relDv.getInt16(relocatedAddr + 2, true), 466);
+});
+
+test('vibeRustWorker keeps GuestKernelMouseSync enabled for win9x (excluding WinCE)', async () => {
+	const { readFileSync } = await import('node:fs');
+	const workerSrc = readFileSync(new URL('./vibeRustWorker.ts', import.meta.url), 'utf8');
+	const applyMatch = workerSrc.match(/function applyPointer[\s\S]*?\n\}/);
+	assert.ok(applyMatch, 'applyPointer not found in vibeRustWorker.ts');
+	assert.doesNotMatch(applyMatch[0], /cursorEraSet === 'win9x'/);
+	assert.match(applyMatch[0], /const skipKernelSync = isAbsoluteTransport \|\| isWinCeGuest\(\) \|\| shouldSkipLegacyCursorScan\(\);/);
+	const nudgeMatch = workerSrc.match(/function maybeNudgeEraseBakedCursor[\s\S]*?\n\}/);
+	assert.ok(nudgeMatch, 'maybeNudgeEraseBakedCursor not found in vibeRustWorker.ts');
+	assert.match(nudgeMatch[0], /tr === 5 && cursorEraSet === 'win9x' && !isWinCeGuest\(\)/);
+});

@@ -28,9 +28,11 @@ const KNOWN_WIN16_USER_OFFSETS: &[usize] = &[
 	0x0042_6736, // Windows 98 SE (win98se-mister snapshot 2027-01-01)
 	0x004a_e596, // Windows 98 SE (snapshot 2026-12-31)
 	0x0044_f596, // Windows 98 SE (legacy)
+	0x0108_a0d4, // Windows 95 (live snapshot 2027-01-01)
 	0x011d_00d4, // Windows 95 (snapshot 2026-12-31)
 	0x011d_40d4, // Windows 95
 	0x011d_90d4, // Windows 95 (regenerated snapshot)
+	0x01e2_e596, // Windows ME (solid teal snapshot 2027-01-02)
 	0x01e1_a596, // Windows ME
 ];
 
