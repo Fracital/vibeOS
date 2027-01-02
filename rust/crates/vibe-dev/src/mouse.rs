@@ -7160,6 +7160,9 @@ impl MouseEngine {
 		if self.modern_cursor.is_located() {
 			self.modern_cursor.sync_suppression_mem(ram, active);
 		}
+		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61));
+		// Use full low_ram_end() rather than flat slice len so >= 1024 MiB NT 6.x / XP x64 guests skip legacy scans.
+		let skip_legacy_nt_scan = is_modern_nt61 || ram.byte_len() >= 1024 * 1024 * 1024;
 		let flat: &mut [u8] = &mut *ram;
 		if !active {
 			self.nt_logical_cursor.sync(flat, root, 0, false, false);
@@ -7177,7 +7180,7 @@ impl MouseEngine {
 			self.freegem_cursor.sync(flat, true);
 			self.winnt31_cursor.sync(flat, true);
 		}
-		self.legacy_cursor.sync(flat, root, active);
+		self.legacy_cursor.sync(flat, root, active && !skip_legacy_nt_scan);
 		if !active {
 			self.win16_cursor.restore_win16_cursors(flat);
 		}
@@ -7191,6 +7194,8 @@ impl MouseEngine {
 		if self.modern_cursor.is_located() {
 			self.modern_cursor.sync_suppression(ram, active);
 		}
+		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61));
+		let skip_legacy_nt_scan = is_modern_nt61 || ram.len() >= 1024 * 1024 * 1024;
 		if !active {
 			self.nt_logical_cursor.sync(ram, root, 0, false, false);
 			self.winnt35_cursor.sync(ram, 0, false);
@@ -7207,7 +7212,7 @@ impl MouseEngine {
 			self.freegem_cursor.sync(ram, true);
 			self.winnt31_cursor.sync(ram, true);
 		}
-		self.legacy_cursor.sync(ram, root, active);
+		self.legacy_cursor.sync(ram, root, active && !skip_legacy_nt_scan);
 		if !active {
 			self.win16_cursor.restore_win16_cursors(ram);
 		}
@@ -7369,7 +7374,7 @@ impl MouseEngine {
 		self.legacy_cursor.sync(
 			&mut *ram,
 			root,
-			active && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
+			active && !skip_legacy_nt_scan && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
 		);
 		self.sync_cursor_bitmap_seq(None);
 		shape
@@ -7441,7 +7446,7 @@ impl MouseEngine {
 		self.legacy_cursor.sync(
 			ram,
 			root,
-			active && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
+			active && !skip_legacy_nt_scan && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
 		);
 		self.sync_cursor_bitmap_seq(None);
 		shape
@@ -7518,7 +7523,7 @@ impl MouseEngine {
 		self.legacy_cursor.sync(
 			&mut *ram,
 			root,
-			active && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
+			active && !skip_legacy_nt_scan && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
 		);
 		self.sync_cursor_bitmap_seq(None);
 		shape
@@ -7592,7 +7597,7 @@ impl MouseEngine {
 		self.legacy_cursor.sync(
 			ram,
 			root,
-			active && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
+			active && !skip_legacy_nt_scan && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
 		);
 		self.sync_cursor_bitmap_seq(None);
 		shape
@@ -9841,6 +9846,93 @@ mod tests {
 		assert!(me.is_guest_cursor_suppressed());
 		me.legacy_cursor.suppressed = false;
 		assert!(!me.is_guest_cursor_suppressed());
+	}
+
+	#[test]
+	fn legacy_cursor_sync_skipped_on_1024mib_nt_ram_even_without_nt61_era() {
+		use crate::guest_windows::{Era, Paging, Root};
+
+		// Minimal 1024 MiB RAM buffer with a synthetic NT 5.1 desktop window + input queue
+		// whose iCursorLevel is 0. Without !skip_legacy_nt_scan on legacy_cursor.sync,
+		// set_host_dom_cursor_active, poll_cursor_suppression_with_cpu, and
+		// suppress_cursors_immediately_with_cpu would overwrite iCursorLevel to -1.
+		let mut ram = vec![0u8; 1024 * 1024 * 1024];
+		let pd_pa = 0x0010_0000usize;
+		let pt_pa = 0x0010_1000usize;
+		let desk_va = 0x8020_0000u32;
+		let desk_pa = 0x0020_0000usize;
+		let win_va = 0x8020_0400u32;
+		let win_pa = 0x0020_0400usize;
+		let ti_va = 0x8020_1000u32;
+		let ti_pa = 0x0020_1000usize;
+		let pq_va = 0x8020_2000u32;
+		let pq_pa = 0x0020_2000usize;
+		let rpdesk_va = 0x8020_3000u32;
+		let level_pa = pq_pa + 0xe8;
+
+		// Map 0x8020_0000..0x8020_3000 -> 0x0020_0000..0x0020_3000.
+		let pde_idx = (desk_va >> 22) as usize;
+		let pte_base = ((desk_va >> 12) & 0x3ff) as usize;
+		ram[pd_pa + pde_idx * 4..pd_pa + pde_idx * 4 + 4].copy_from_slice(&((pt_pa as u32) | 0x3).to_le_bytes());
+		for k in 0..3usize {
+			let pa = (desk_pa + k * 0x1000) as u32;
+			ram[pt_pa + (pte_base + k) * 4..pt_pa + (pte_base + k) * 4 + 4].copy_from_slice(&(pa | 0x3).to_le_bytes());
+		}
+
+		// Nt51 layout: pti +0x08, rpdesk +0x0c, self +0x10, fnid +0x2a, next +0x2c, child +0x38, rcWindow +0x40.
+		ram[desk_pa + 0x0c..desk_pa + 0x10].copy_from_slice(&rpdesk_va.to_le_bytes());
+		ram[desk_pa + 0x10..desk_pa + 0x14].copy_from_slice(&desk_va.to_le_bytes());
+		ram[desk_pa + 0x2a..desk_pa + 0x2c].copy_from_slice(&0x029du16.to_le_bytes()); // FNID_DESKTOP
+		ram[desk_pa + 0x38..desk_pa + 0x3c].copy_from_slice(&win_va.to_le_bytes());
+		ram[desk_pa + 0x40 + 8..desk_pa + 0x40 + 12].copy_from_slice(&800i32.to_le_bytes());
+		ram[desk_pa + 0x40 + 12..desk_pa + 0x40 + 16].copy_from_slice(&600i32.to_le_bytes());
+		// Top-level child window pointing to ti_va and rpdesk_va.
+		ram[win_pa + 0x08..win_pa + 0x0c].copy_from_slice(&ti_va.to_le_bytes());
+		ram[win_pa + 0x0c..win_pa + 0x10].copy_from_slice(&rpdesk_va.to_le_bytes());
+		ram[win_pa + 0x10..win_pa + 0x14].copy_from_slice(&win_va.to_le_bytes());
+		// Verify find_queue_vas layout: ti->rpdesk matches win->rpdesk at offset +0x30 (ti_pq_before_rpdesk = 12).
+		let rpdesk_off = 0x30usize;
+		ram[ti_pa + rpdesk_off..ti_pa + rpdesk_off + 4].copy_from_slice(&rpdesk_va.to_le_bytes());
+		ram[ti_pa + rpdesk_off - 12..ti_pa + rpdesk_off - 8].copy_from_slice(&pq_va.to_le_bytes());
+		// Queue iCursorLevel = 0.
+		ram[level_pa..level_pa + 4].copy_from_slice(&0i32.to_le_bytes());
+
+		let root = Root {
+			era: Era::Nt51,
+			desktop_phys: desk_pa,
+			desktop_va: desk_va,
+			paging: Paging::X86(pd_pa),
+			heap_base: 0,
+			text_base: None,
+			atom_base: None,
+			width: 800,
+			height: 600,
+		};
+
+		// Sanity check that LegacyCursorSuppressor alone WOULD find and clobber this queue level.
+		let found = guest_windows::find_cursor_level_addrs(&ram, &root);
+		assert_eq!(found, Some(vec![level_pa]));
+
+		let mut engine = MouseEngine::default();
+		let mut svga = Svga::new(4 * 1024 * 1024);
+		engine.router.host_dom_cursor_active = true;
+
+		engine.set_host_dom_cursor_active(true, &mut svga, &mut ram, Some(&root));
+		assert_eq!(i32::from_le_bytes(ram[level_pa..level_pa + 4].try_into().unwrap()), 0);
+		assert!(!engine.legacy_cursor.is_suppressed());
+
+		let _ = engine.poll_cursor_suppression_with_cpu(&mut ram, Some(&root), pd_pa as u32, false);
+		assert_eq!(i32::from_le_bytes(ram[level_pa..level_pa + 4].try_into().unwrap()), 0);
+		assert!(!engine.legacy_cursor.is_suppressed());
+
+		let _ = engine.suppress_cursors_immediately_with_cpu(&mut ram, Some(&root), pd_pa as u32, false);
+		assert_eq!(i32::from_le_bytes(ram[level_pa..level_pa + 4].try_into().unwrap()), 0);
+		assert!(!engine.legacy_cursor.is_suppressed());
+
+		// Also verify the direct LegacyCursorSuppressor path still suppresses when called directly.
+		assert_eq!(engine.legacy_cursor.sync(&mut ram, Some(&root), true), 1);
+		assert_eq!(i32::from_le_bytes(ram[level_pa..level_pa + 4].try_into().unwrap()), -1);
+		assert!(engine.legacy_cursor.is_suppressed());
 	}
 
 	#[test]
