@@ -2155,6 +2155,33 @@ pub unsafe extern "C" fn vibe_jit_state_ptr(h: *mut Host) -> *mut jit_emit::JitS
 	&mut h.jit.state
 }
 
+/// Copies segment bases and limits into `JitState` for PM16, V86, and 16-bit real mode;
+/// zeroes ES/CS/SS/DS bases for flat 32-bit protected mode.
+fn sync_in_seg_bases(
+	state: &mut jit_emit::JitState,
+	cpu: &vibe_cpu::Cpu,
+	pm16: bool,
+	v86: bool,
+	protected: bool,
+) {
+	if pm16 || v86 || !protected {
+		state.es_base = cpu.seg[0].base as u32;
+		state.cs_base = cpu.seg[1].base as u32;
+		state.ss_base = cpu.seg[2].base as u32;
+		state.ds_base = cpu.seg[3].base as u32;
+		for i in 0..4 {
+			state.seg_limit[i] = if pm16 { cpu.seg[i].limit } else { u32::MAX };
+		}
+		state.ss_sel = cpu.seg[2].selector as u32;
+	} else {
+		state.cs_base = 0;
+		state.ds_base = 0;
+		state.ss_base = 0;
+		state.es_base = 0;
+		state.ss_sel = 0;
+	}
+}
+
 /// Snapshots guest CPU registers and memory pointers into `Host.jit.state`.
 /// Returns 1 if the CPU is currently in a JIT-eligible mode (32-bit flat protected mode),
 /// 0 otherwise. 16-bit real mode stays on the interpreter because guests like Windows 1.01
@@ -2255,22 +2282,7 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	h.jit.state.cr0 = m.cpu.sys.cr0 as u32;
 	h.jit.state.cr2 = m.cpu.sys.cr2 as u32;
 	h.jit.state.cr3 = cr3;
-	if pm16 || v86 {
-		h.jit.state.es_base = m.cpu.seg[0].base as u32;
-		h.jit.state.cs_base = m.cpu.seg[1].base as u32;
-		h.jit.state.ss_base = m.cpu.seg[2].base as u32;
-		h.jit.state.ds_base = m.cpu.seg[3].base as u32;
-		for i in 0..4 {
-			h.jit.state.seg_limit[i] = if pm16 { m.cpu.seg[i].limit } else { u32::MAX };
-		}
-		h.jit.state.ss_sel = m.cpu.seg[2].selector as u32;
-	} else {
-		h.jit.state.cs_base = 0;
-		h.jit.state.ds_base = 0;
-		h.jit.state.ss_base = 0;
-		h.jit.state.es_base = 0;
-		h.jit.state.ss_sel = 0;
-	}
+	sync_in_seg_bases(&mut h.jit.state, &m.cpu, pm16, v86, protected);
 	h.jit.state.v86_seg_dirty = 0;
 	h.jit.state.fs_base = m.cpu.seg[4].base as u32;
 	h.jit.state.gs_base = m.cpu.seg[5].base as u32;
@@ -2290,139 +2302,151 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	}
 	// Refresh GDT physical page watch set on GDTR, CR3, or TLB flush changes and evict any
 	// pre-existing writable TLB slots so WinCE 4.20 GDT rewrites (0x80bd7140) always trap.
-	let gdtr_base = m.cpu.sys.gdtr.base;
-	let gdtr_limit = m.cpu.sys.gdtr.limit;
-	let pae = (m.cpu.sys.cr4 & 0x20) != 0;
-	if gdtr_base != h.jit.gdt_base_cached
-		|| gdtr_limit != h.jit.gdt_limit_cached as u32
-		|| cr3 != h.jit.gdt_cr3_cached
-		|| tlb_seq != h.jit.gdt_tlb_seq_cached
-	{
-		h.jit.gdt_pages.clear();
-		h.jit.invalidate_seg_cache();
-		h.jit.gdt_base_cached = gdtr_base;
-		h.jit.gdt_limit_cached = gdtr_limit as u16;
-		h.jit.gdt_cr3_cached = cr3;
-		h.jit.gdt_tlb_seq_cached = tlb_seq;
-		let mut va = gdtr_base as u32 & !0xFFF;
-		let end_va = (gdtr_base as u32).saturating_add(gdtr_limit as u32) & !0xFFF;
-		loop {
-			if let Some((phys, _)) = jit_emit::JitContext::translate_page_ro(&m.board.hw.ram, cr3, va, paging, pae, false, false) {
-				h.jit.protect_gdt_page(&m.board.hw.ram, phys);
-			}
-			if va >= end_va || va == 0xFFFF_F000 { break; }
-			va = va.wrapping_add(0x1000);
-		}
-	}
-	let read_gdt_desc = |sel: u16| -> Option<u64> {
-		if (sel & 4) != 0 || (sel & !7) == 0 || (sel & !7) as u32 + 7 > gdtr_limit as u32 { return None; }
-		let lin = (gdtr_base as u32).wrapping_add((sel & !7) as u32);
-		let mut b = [0u8; 8];
-		for i in 0..8u32 {
-			let a = lin.wrapping_add(i);
-			let (phys, _) = jit_emit::JitContext::translate_page_ro(&m.board.hw.ram, cr3, a, paging, pae, false, false)?;
-			if !m.board.hw.ram.read_phys((phys as u64) + ((a & 0xFFF) as u64), &mut b[i as usize..=i as usize]) { return None; }
-		}
-		Some(u64::from_le_bytes(b))
-	};
-	let desc_base_of = |d: u64| -> u64 {
-		((d >> 16) & 0xFFFF) | (((d >> 32) & 0xFF) << 16) | (((d >> 56) & 0xFF) << 24)
-	};
-	let desc_limit_of = |d: u64| -> u32 {
-		let raw = ((d & 0xFFFF) | (((d >> 48) & 0xF) << 16)) as u32;
-		if (d & (1u64 << 55)) != 0 { (raw << 12) | 0xFFF } else { raw }
-	};
-	let desc_attr_of = |d: u64| -> u16 {
-		(((d >> 40) & 0xFF) | (((d >> 52) & 0xF) << 8)) as u16
-	};
-	if !h.jit.gdt_thrash_pages.is_empty() {
-		h.jit.invalidate_seg_cache();
-	} else {
-	let fs_sel = m.cpu.seg[4].selector;
-	if let Some(d) = read_gdt_desc(fs_sel) {
-		if desc_base_of(d) == m.cpu.seg[4].base
-			&& desc_limit_of(d) == m.cpu.seg[4].limit
-			&& (desc_attr_of(d) & 0x0FFE) == (m.cpu.sys.seg_attr[4] & 0x0FFE)
+	// Skip in real mode so default GDTR base 0 never write-protects the IVT/BDA page.
+	if protected {
+		let gdtr_base = m.cpu.sys.gdtr.base;
+		let gdtr_limit = m.cpu.sys.gdtr.limit;
+		let pae = (m.cpu.sys.cr4 & 0x20) != 0;
+		if gdtr_base != h.jit.gdt_base_cached
+			|| gdtr_limit != h.jit.gdt_limit_cached as u32
+			|| cr3 != h.jit.gdt_cr3_cached
+			|| tlb_seq != h.jit.gdt_tlb_seq_cached
 		{
-			if h.jit.fs_cur.valid && h.jit.fs_cur.sel != fs_sel {
-				h.jit.fs_alt = h.jit.fs_cur;
+			h.jit.gdt_pages.clear();
+			h.jit.invalidate_seg_cache();
+			h.jit.gdt_base_cached = gdtr_base;
+			h.jit.gdt_limit_cached = gdtr_limit as u16;
+			h.jit.gdt_cr3_cached = cr3;
+			h.jit.gdt_tlb_seq_cached = tlb_seq;
+			let mut va = gdtr_base as u32 & !0xFFF;
+			let end_va = (gdtr_base as u32).saturating_add(gdtr_limit as u32) & !0xFFF;
+			loop {
+				if let Some((phys, _)) = jit_emit::JitContext::translate_page_ro(&m.board.hw.ram, cr3, va, paging, pae, false, false) {
+					h.jit.protect_gdt_page(&m.board.hw.ram, phys);
+				}
+				if va >= end_va || va == 0xFFFF_F000 { break; }
+				va = va.wrapping_add(0x1000);
 			}
-			h.jit.fs_cur = jit_emit::CachedSegDesc {
-				sel: fs_sel, base: m.cpu.seg[4].base, limit: m.cpu.seg[4].limit,
-				attr: m.cpu.sys.seg_attr[4], desc: d, valid: true,
-			};
-		} else {
-			// GDT slot was rewritten in-place before `pop fs` reloaded `seg[4].base` (WinCE 4.20 0x80bd7140).
-			h.jit.fs_cur.valid = false;
 		}
-	} else {
-		h.jit.fs_cur.valid = false;
-	}
-	if h.jit.fs_alt.valid
-		&& (read_gdt_desc(h.jit.fs_alt.sel) != Some(h.jit.fs_alt.desc)
-			|| (((h.jit.fs_alt.desc >> 45) & 3) as u8) < m.cpu.sys.cpl)
-	{
-		h.jit.fs_alt.valid = false;
-	}
-	h.jit.state.fs_cur_valid = h.jit.fs_cur.valid as u32;
-	h.jit.state.fs_alt_sel = h.jit.fs_alt.sel as u32;
-	h.jit.state.fs_alt_base = h.jit.fs_alt.base as u32;
-	h.jit.state.fs_alt_valid = h.jit.fs_alt.valid as u32;
-	let gs_sel = m.cpu.seg[5].selector;
-	if let Some(d) = read_gdt_desc(gs_sel) {
-		if desc_base_of(d) == m.cpu.seg[5].base
-			&& desc_limit_of(d) == m.cpu.seg[5].limit
-			&& (desc_attr_of(d) & 0x0FFE) == (m.cpu.sys.seg_attr[5] & 0x0FFE)
-		{
-			if h.jit.gs_cur.valid && h.jit.gs_cur.sel != gs_sel {
-				h.jit.gs_alt = h.jit.gs_cur;
+		let read_gdt_desc = |sel: u16| -> Option<u64> {
+			if (sel & 4) != 0 || (sel & !7) == 0 || (sel & !7) as u32 + 7 > gdtr_limit as u32 { return None; }
+			let lin = (gdtr_base as u32).wrapping_add((sel & !7) as u32);
+			let mut b = [0u8; 8];
+			for i in 0..8u32 {
+				let a = lin.wrapping_add(i);
+				let (phys, _) = jit_emit::JitContext::translate_page_ro(&m.board.hw.ram, cr3, a, paging, pae, false, false)?;
+				if !m.board.hw.ram.read_phys((phys as u64) + ((a & 0xFFF) as u64), &mut b[i as usize..=i as usize]) { return None; }
 			}
-			h.jit.gs_cur = jit_emit::CachedSegDesc {
-				sel: gs_sel, base: m.cpu.seg[5].base, limit: m.cpu.seg[5].limit,
-				attr: m.cpu.sys.seg_attr[5], desc: d, valid: true,
-			};
-		} else {
-			h.jit.gs_cur.valid = false;
-		}
-	} else {
-		h.jit.gs_cur.valid = false;
-	}
-	if h.jit.gs_alt.valid
-		&& (read_gdt_desc(h.jit.gs_alt.sel) != Some(h.jit.gs_alt.desc)
-			|| (((h.jit.gs_alt.desc >> 45) & 3) as u8) < m.cpu.sys.cpl)
-	{
-		h.jit.gs_alt.valid = false;
-	}
-	h.jit.state.gs_cur_valid = h.jit.gs_cur.valid as u32;
-	h.jit.state.gs_alt_sel = h.jit.gs_alt.sel as u32;
-	h.jit.state.gs_alt_base = h.jit.gs_alt.base as u32;
-	h.jit.state.gs_alt_valid = h.jit.gs_alt.valid as u32;
-	}
-	h.jit.state.fs_gs_dirty = 0;
-	// Allow CPL-0 -> CPL-3 (NT CS=0x1B/SS=0x23) and CPL-0 -> CPL-1 (WinCE CS=0x19/SS=0x21)
-	// IRETD fast paths only when GDT entries 0x18 and 0x20 are present, non-conforming 32-bit,
-	// G=1, L=0, matching DPL, flat 4 GiB descriptors.
-	let is_flat_ring = |sel: u16, want_code: bool, want_dpl: u16| -> bool {
-		let Some(d) = read_gdt_desc(sel) else { return false };
-		let attr = desc_attr_of(d);
-		let ty_ok = if want_code {
-			(attr & 0x1C) == 0x18 && (attr & 0x02) != 0
-		} else {
-			(attr & 0x1E) == 0x12
+			Some(u64::from_le_bytes(b))
 		};
-		desc_base_of(d) == 0 && desc_limit_of(d) == 0xFFFF_FFFF
-			&& (attr & 0x0E00) == 0x0C00 && (attr & 0x80) != 0
-			&& ((attr >> 5) & 3) == want_dpl && ty_ok
-	};
-	let r0_iret_base = m.cpu.sys.cpl == 0 && !m.cpu.sys.long_mode() && paging && m.cpu.seg[1].selector == 0x0008;
-	h.jit.state.r3_iret_ok = if r0_iret_base && is_flat_ring(0x001B, true, 3) && is_flat_ring(0x0023, false, 3) { 1 } else { 0 };
-	// Bit 0: CPL-0 -> CPL-1 IRETD/RETF (0x19/0x21). Bit 1: WinCE CPL-1 -> CPL-3 RETF (0x3B/0x43).
-	let r1_to_r3_retf_ok = m.cpu.sys.cpl == 1 && !m.cpu.sys.long_mode() && paging
-		&& m.cpu.seg[1].selector == 0x0019
-		&& is_flat_ring(0x003B, true, 3) && is_flat_ring(0x0043, false, 3);
-	h.jit.state.r1_iret_ok =
-		if r0_iret_base && is_flat_ring(0x0019, true, 1) && is_flat_ring(0x0021, false, 1) { 1 } else { 0 }
-		| if r1_to_r3_retf_ok { 2 } else { 0 };
+		let desc_base_of = |d: u64| -> u64 {
+			((d >> 16) & 0xFFFF) | (((d >> 32) & 0xFF) << 16) | (((d >> 56) & 0xFF) << 24)
+		};
+		let desc_limit_of = |d: u64| -> u32 {
+			let raw = ((d & 0xFFFF) | (((d >> 48) & 0xF) << 16)) as u32;
+			if (d & (1u64 << 55)) != 0 { (raw << 12) | 0xFFF } else { raw }
+		};
+		let desc_attr_of = |d: u64| -> u16 {
+			(((d >> 40) & 0xFF) | (((d >> 52) & 0xF) << 8)) as u16
+		};
+		if !h.jit.gdt_thrash_pages.is_empty() {
+			h.jit.invalidate_seg_cache();
+		} else {
+			let fs_sel = m.cpu.seg[4].selector;
+			if let Some(d) = read_gdt_desc(fs_sel) {
+				if desc_base_of(d) == m.cpu.seg[4].base
+					&& desc_limit_of(d) == m.cpu.seg[4].limit
+					&& (desc_attr_of(d) & 0x0FFE) == (m.cpu.sys.seg_attr[4] & 0x0FFE)
+				{
+					if h.jit.fs_cur.valid && h.jit.fs_cur.sel != fs_sel {
+						h.jit.fs_alt = h.jit.fs_cur;
+					}
+					h.jit.fs_cur = jit_emit::CachedSegDesc {
+						sel: fs_sel, base: m.cpu.seg[4].base, limit: m.cpu.seg[4].limit,
+						attr: m.cpu.sys.seg_attr[4], desc: d, valid: true,
+					};
+				} else {
+					// GDT slot was rewritten in-place before `pop fs` reloaded `seg[4].base` (WinCE 4.20 0x80bd7140).
+					h.jit.fs_cur.valid = false;
+				}
+			} else {
+				h.jit.fs_cur.valid = false;
+			}
+			if h.jit.fs_alt.valid
+				&& (read_gdt_desc(h.jit.fs_alt.sel) != Some(h.jit.fs_alt.desc)
+					|| (((h.jit.fs_alt.desc >> 45) & 3) as u8) < m.cpu.sys.cpl)
+			{
+				h.jit.fs_alt.valid = false;
+			}
+			h.jit.state.fs_cur_valid = h.jit.fs_cur.valid as u32;
+			h.jit.state.fs_alt_sel = h.jit.fs_alt.sel as u32;
+			h.jit.state.fs_alt_base = h.jit.fs_alt.base as u32;
+			h.jit.state.fs_alt_valid = h.jit.fs_alt.valid as u32;
+			let gs_sel = m.cpu.seg[5].selector;
+			if let Some(d) = read_gdt_desc(gs_sel) {
+				if desc_base_of(d) == m.cpu.seg[5].base
+					&& desc_limit_of(d) == m.cpu.seg[5].limit
+					&& (desc_attr_of(d) & 0x0FFE) == (m.cpu.sys.seg_attr[5] & 0x0FFE)
+				{
+					if h.jit.gs_cur.valid && h.jit.gs_cur.sel != gs_sel {
+						h.jit.gs_alt = h.jit.gs_cur;
+					}
+					h.jit.gs_cur = jit_emit::CachedSegDesc {
+						sel: gs_sel, base: m.cpu.seg[5].base, limit: m.cpu.seg[5].limit,
+						attr: m.cpu.sys.seg_attr[5], desc: d, valid: true,
+					};
+				} else {
+					h.jit.gs_cur.valid = false;
+				}
+			} else {
+				h.jit.gs_cur.valid = false;
+			}
+			if h.jit.gs_alt.valid
+				&& (read_gdt_desc(h.jit.gs_alt.sel) != Some(h.jit.gs_alt.desc)
+					|| (((h.jit.gs_alt.desc >> 45) & 3) as u8) < m.cpu.sys.cpl)
+			{
+				h.jit.gs_alt.valid = false;
+			}
+			h.jit.state.gs_cur_valid = h.jit.gs_cur.valid as u32;
+			h.jit.state.gs_alt_sel = h.jit.gs_alt.sel as u32;
+			h.jit.state.gs_alt_base = h.jit.gs_alt.base as u32;
+			h.jit.state.gs_alt_valid = h.jit.gs_alt.valid as u32;
+		}
+		h.jit.state.fs_gs_dirty = 0;
+		// Allow CPL-0 -> CPL-3 (NT CS=0x1B/SS=0x23) and CPL-0 -> CPL-1 (WinCE CS=0x19/SS=0x21)
+		// IRETD fast paths only when GDT entries 0x18 and 0x20 are present, non-conforming 32-bit,
+		// G=1, L=0, matching DPL, flat 4 GiB descriptors.
+		let is_flat_ring = |sel: u16, want_code: bool, want_dpl: u16| -> bool {
+			let Some(d) = read_gdt_desc(sel) else { return false };
+			let attr = desc_attr_of(d);
+			let ty_ok = if want_code {
+				(attr & 0x1C) == 0x18 && (attr & 0x02) != 0
+			} else {
+				(attr & 0x1E) == 0x12
+			};
+			desc_base_of(d) == 0 && desc_limit_of(d) == 0xFFFF_FFFF
+				&& (attr & 0x0E00) == 0x0C00 && (attr & 0x80) != 0
+				&& ((attr >> 5) & 3) == want_dpl && ty_ok
+		};
+		let r0_iret_base = m.cpu.sys.cpl == 0 && !m.cpu.sys.long_mode() && paging && m.cpu.seg[1].selector == 0x0008;
+		h.jit.state.r3_iret_ok = if r0_iret_base && is_flat_ring(0x001B, true, 3) && is_flat_ring(0x0023, false, 3) { 1 } else { 0 };
+		// Bit 0: CPL-0 -> CPL-1 IRETD/RETF (0x19/0x21). Bit 1: WinCE CPL-1 -> CPL-3 RETF (0x3B/0x43).
+		let r1_to_r3_retf_ok = m.cpu.sys.cpl == 1 && !m.cpu.sys.long_mode() && paging
+			&& m.cpu.seg[1].selector == 0x0019
+			&& is_flat_ring(0x003B, true, 3) && is_flat_ring(0x0043, false, 3);
+		h.jit.state.r1_iret_ok =
+			if r0_iret_base && is_flat_ring(0x0019, true, 1) && is_flat_ring(0x0021, false, 1) { 1 } else { 0 }
+			| if r1_to_r3_retf_ok { 2 } else { 0 };
+	} else {
+		h.jit.invalidate_seg_cache();
+		h.jit.state.fs_cur_valid = 0;
+		h.jit.state.fs_alt_valid = 0;
+		h.jit.state.gs_cur_valid = 0;
+		h.jit.state.gs_alt_valid = 0;
+		h.jit.state.fs_gs_dirty = 0;
+		h.jit.state.r3_iret_ok = 0;
+		h.jit.state.r1_iret_ok = 0;
+	}
 	h.jit.state.wait_ok = if (m.cpu.sys.cr0 & 0x0A) != 0x0A
 		&& !((m.cpu.fpu.sw & 0x80) != 0 && (m.cpu.sys.cr0 & 0x20) != 0)
 	{ 1 } else { 0 };
@@ -2460,6 +2484,9 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 		flags |= jit_emit::MODE_V86;
 	} else if (m.cpu.sys.cr0 & 0x0C) == 0 && (m.cpu.sys.cr4 & 0x200) != 0 {
 		flags |= jit_emit::MODE_SSE_OK;
+	}
+	if m.board.hw.chip.a20 {
+		flags |= jit_emit::MODE_A20;
 	}
 	h.jit.state.code_epoch = m.board.hw.code_writes.len() as u32;
 	h.jit.state.mode_flags = flags;
@@ -2756,8 +2783,10 @@ pub unsafe extern "C" fn vibe_jit_load_seg(h: *mut Host, sreg: u32, selector: u3
 	}
 	let sel = selector as u16;
 	let idx = sreg as usize;
-	// Bail before mutating ES/DS on null selectors so subsequent memory ops raise #GP(0).
-	if matches!(idx, 0 | 3) && (sel & !3) == 0 {
+	let is_rm_or_v86 = !m.cpu.sys.protected() || (h.jit.state.mode_flags & jit_emit::MODE_V86) != 0;
+	// In protected mode, bail before mutating ES/DS on null selectors so subsequent memory ops raise #GP(0).
+	// In real mode / V86, selectors 0x0000..=0x0003 are valid paragraph segments (IVT/BDA).
+	if !is_rm_or_v86 && matches!(idx, 0 | 3) && (sel & !3) == 0 {
 		return 0;
 	}
 	let saved_seg = m.cpu.seg[idx];
@@ -2776,6 +2805,8 @@ pub unsafe extern "C" fn vibe_jit_load_seg(h: *mut Host, sreg: u32, selector: u3
 		m.cpu.seg[idx].base <= u32::MAX as u64
 			&& (attr & 0x80) != 0
 			&& (attr & 0x1C) != 0x14
+	} else if is_rm_or_v86 {
+		m.cpu.seg[idx].base == ((sel as u64) << 4)
 	} else {
 		m.cpu.seg[idx].base == 0 && m.cpu.seg[idx].limit == 0xFFFF_FFFF
 	};
@@ -2788,15 +2819,21 @@ pub unsafe extern "C" fn vibe_jit_load_seg(h: *mut Host, sreg: u32, selector: u3
 	}
 	if idx == 0 {
 		h.jit.state.es_sel = m.cpu.seg[0].selector as u32;
-		if pm16 {
+		if pm16 || is_rm_or_v86 {
 			h.jit.state.es_base = m.cpu.seg[0].base as u32;
-			h.jit.state.seg_limit[0] = m.cpu.seg[0].limit;
+			if pm16 {
+				h.jit.state.seg_limit[0] = m.cpu.seg[0].limit;
+			}
+			h.jit.state.v86_seg_dirty &= !1;
 		}
 	} else if idx == 3 {
 		h.jit.state.ds_sel = m.cpu.seg[3].selector as u32;
-		if pm16 {
+		if pm16 || is_rm_or_v86 {
 			h.jit.state.ds_base = m.cpu.seg[3].base as u32;
-			h.jit.state.seg_limit[3] = m.cpu.seg[3].limit;
+			if pm16 {
+				h.jit.state.seg_limit[3] = m.cpu.seg[3].limit;
+			}
+			h.jit.state.v86_seg_dirty &= !2;
 		}
 	} else if idx == 4 {
 		h.jit.state.fs_sel = m.cpu.seg[4].selector as u32;
@@ -2874,6 +2911,7 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 		&[]
 	};
 	let v86 = (flags & jit_emit::MODE_V86) != 0;
+	let a20 = (flags & jit_emit::MODE_A20) != 0;
 	let shared_mem = cfg!(all(target_arch = "wasm32", target_feature = "atomics"));
 	let maybe_batch = if v86 {
 		jit_emit::compile_batch_v86_dedup_excluding(
@@ -2889,7 +2927,7 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 		)
 	} else {
 		let cs_limit = if pm16 { h.jit.state.seg_limit[1] } else { u32::MAX };
-		jit_emit::compile_batch_dedup_excluding_nobfs_pm16(
+		jit_emit::compile_batch_dedup_excluding_nobfs_pm16_a20(
 			&m.board.hw.ram,
 			cr3,
 			seeds,
@@ -2898,6 +2936,7 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 			pae,
 			is32,
 			pm16,
+			a20,
 			cs_base,
 			cs_limit,
 			user,
@@ -2916,7 +2955,7 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 		// instead of burning INTERP_BAIL_INSNS (8192) inside the interpreter.
 		if !out_len_ptr.is_null() && !h.jit.smc_thrash_pages.is_empty() {
 			let all_thrash = seeds.iter().all(|&s| {
-				let lin = if is32 { s } else { cs_base.wrapping_add(s & 0xFFFF) & 0xFFFFF };
+				let lin = jit_emit::linear_code_addr(cs_base, s, is32, pm16, paging, a20);
 				jit_emit::JitContext::translate_page_ro(&m.board.hw.ram, cr3, lin, paging, pae, false, user)
 					.is_some_and(|(pa, _)| h.jit.smc_thrash_pages.contains(&pa))
 			});
@@ -3411,6 +3450,93 @@ mod tests {
 		// vibe_display_invalidate forces the next present to run again.
 		unsafe { vibe_display_invalidate(h) };
 		assert!(unsafe { &*h }.display_dirty_invalidated);
+
+		unsafe { vibe_destroy_machine(h) };
+	}
+
+	#[test]
+	fn real_mode_sync_in_seg_bases_preserves_segments() {
+		let vds = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, false);
+		let h = unsafe { make_restored_host(&vds) };
+		let host_ref = unsafe { &mut *h };
+		let m = host_ref.machine.as_mut().unwrap();
+		m.cpu.sys.cr0 &= !1;
+		m.cpu.seg[0].selector = 0x1000;
+		m.cpu.seg[0].base = 0x10000;
+		m.cpu.seg[1].selector = 0x2000;
+		m.cpu.seg[1].base = 0x20000;
+		m.cpu.seg[2].selector = 0x3000;
+		m.cpu.seg[2].base = 0x30000;
+		m.cpu.seg[3].selector = 0x4000;
+		m.cpu.seg[3].base = 0x40000;
+		for i in 0..4 {
+			m.cpu.seg[i].limit = 0xFFFF;
+		}
+		let mut st = jit_emit::JitState::default();
+		sync_in_seg_bases(&mut st, &m.cpu, false, false, false);
+		assert_eq!(st.es_base, 0x10000);
+		assert_eq!(st.cs_base, 0x20000);
+		assert_eq!(st.ss_base, 0x30000);
+		assert_eq!(st.ds_base, 0x40000);
+		assert_eq!(st.ss_sel, 0x3000);
+		assert_eq!(st.seg_limit, [u32::MAX; 4]);
+
+		sync_in_seg_bases(&mut st, &m.cpu, false, false, true);
+		assert_eq!(st.es_base, 0);
+		assert_eq!(st.cs_base, 0);
+		assert_eq!(st.ss_base, 0);
+		assert_eq!(st.ds_base, 0);
+		assert_eq!(st.ss_sel, 0);
+
+		unsafe { vibe_destroy_machine(h) };
+	}
+
+	#[test]
+	fn real_mode_load_seg_accepts_nonzero_and_zero_es_ds() {
+		let vds = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, false);
+		let h = unsafe { make_restored_host(&vds) };
+		{
+			let host_ref = unsafe { &mut *h };
+			let m = host_ref.machine.as_mut().unwrap();
+			m.cpu.sys.cr0 &= !1;
+			m.cpu.rflags &= !0x20000;
+			m.cpu.update_mode();
+			host_ref.jit.state.mode_flags = jit_emit::MODE_ELIGIBLE | jit_emit::MODE_A20;
+			host_ref.jit.state.seg_limit = [u32::MAX; 4];
+			host_ref.jit.state.v86_seg_dirty = 3;
+		}
+		assert_eq!(unsafe { vibe_jit_load_seg(h, 0, 0x1234) }, 1);
+		assert_eq!(unsafe { vibe_jit_load_seg(h, 3, 0xABCD) }, 1);
+		{
+			let st = &unsafe { &*h }.jit.state;
+			assert_eq!(st.es_sel, 0x1234);
+			assert_eq!(st.es_base, 0x12340);
+			assert_eq!(st.ds_sel, 0xABCD);
+			assert_eq!(st.ds_base, 0xABCD0);
+			assert_eq!(st.seg_limit[0], u32::MAX);
+			assert_eq!(st.seg_limit[3], u32::MAX);
+			assert_eq!(st.v86_seg_dirty, 0);
+		}
+		// Selectors 0x0000..=0x0003 are valid paragraph segments in real mode.
+		assert_eq!(unsafe { vibe_jit_load_seg(h, 0, 0x0000) }, 1);
+		assert_eq!(unsafe { vibe_jit_load_seg(h, 3, 0x0002) }, 1);
+		{
+			let st = &unsafe { &*h }.jit.state;
+			assert_eq!(st.es_sel, 0x0000);
+			assert_eq!(st.es_base, 0x00000);
+			assert_eq!(st.ds_sel, 0x0002);
+			assert_eq!(st.ds_base, 0x00020);
+		}
+		// Flat 32-bit protected mode must still reject null ES/DS selectors.
+		{
+			let host_ref = unsafe { &mut *h };
+			let m = host_ref.machine.as_mut().unwrap();
+			m.cpu.sys.cr0 |= 1;
+			m.cpu.update_mode();
+			host_ref.jit.state.mode_flags = jit_emit::MODE_ELIGIBLE | jit_emit::MODE_IS32;
+		}
+		assert_eq!(unsafe { vibe_jit_load_seg(h, 0, 0x0000) }, 0);
+		assert_eq!(unsafe { vibe_jit_load_seg(h, 3, 0x0000) }, 0);
 
 		unsafe { vibe_destroy_machine(h) };
 	}

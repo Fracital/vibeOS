@@ -43,6 +43,20 @@ pub const MODE_SSE_OK: u32 = 1 << 6;
 pub const MODE_PM16: u32 = 1 << 7;
 pub const MODE_IOPL_OK: u32 = 1 << 8;
 pub const MODE_V86: u32 = 1 << 9;
+pub const MODE_A20: u32 = 1 << 10;
+
+/// Computes a linear instruction-fetch address for 32-bit, PM16, paged V86, or 16-bit real mode.
+/// Only unpaged 16-bit real mode with A20 disabled wraps bit 20 onto 0x00000..=0x0FFEF.
+#[inline]
+pub(crate) fn linear_code_addr(cs_base: u32, ip: u32, is32: bool, pm16: bool, paging: bool, a20: bool) -> u32 {
+	if is32 {
+		ip
+	} else if pm16 || paging || a20 {
+		cs_base.wrapping_add(ip & 0xFFFF)
+	} else {
+		cs_base.wrapping_add(ip & 0xFFFF) & 0xFFFFF
+	}
+}
 
 pub const MAX_BATCH_BLOCKS: usize = 128;
 pub const MAX_BATCH_EST_BYTES: usize = 81_920;
@@ -1767,6 +1781,7 @@ struct Emitter {
 	paging: bool,
 	is32: bool,
 	pm16: bool,
+	a20: bool,
 	/// Nesting depth of control structures inside the current block relative to `$dispatch` and `$exit`.
 	/// When inside block `b_k` at base depth `0`, `br_dispatch_depth` reaches `loop $dispatch`,
 	/// and `br_exit_depth` reaches `block $exit`.
@@ -1990,9 +2005,11 @@ impl Emitter {
 			self.w.lset(L_PHYS);
 		} else {
 			// Unpaged fast path (16-bit Real Mode or 32-bit unpaged protected mode)
-			// Only plain low RAM (< 0xA0000 - width) or extended RAM (0x100000..ram_len - width).
+			// Only plain low RAM (< 0xA0000 - width) or extended/HMA RAM (0x100000..ram_len - width).
+			// When A20 is enabled in real mode, do not mask to 0xFFFFF so HMA (0x100000..0x10FFEF)
+			// resolves to extended RAM instead of wrapping onto IVT.
 			// For writes, also check the TLB write guard (or plain RAM) via miss handler if outside low RAM.
-			if self.is32 || self.pm16 {
+			if self.is32 || self.pm16 || self.a20 {
 				self.w.lget(L_ADDR);
 				self.w.u32c(0x100000);
 				self.w.u8(op::I32_LT_U);
@@ -2017,7 +2034,7 @@ impl Emitter {
 				self.w.u8(op::END);
 				self.w.u8(op::END);
 			} else {
-				// 16-bit real mode: mask to 20-bit A20 physical address and verify < 0xA0000 - width
+				// 16-bit real mode with A20 disabled: mask to 20-bit physical address and verify < 0xA0000 - width
 				self.w.lget(L_ADDR);
 				self.w.u32c(0xFFFFF);
 				self.w.u8(op::I32_AND);
@@ -3441,6 +3458,7 @@ struct Reader<'a> {
 	pae: bool,
 	is32: bool,
 	pm16: bool,
+	a20: bool,
 	cs_base: u32,
 	cs_limit: u32,
 	user: bool,
@@ -3454,14 +3472,7 @@ impl<'a> Reader<'a> {
 		if self.pm16 && (self.cur & 0xFFFF) > self.cs_limit {
 			return None;
 		}
-		let lin = if self.is32 {
-			self.cur
-		} else if self.pm16 || self.paging {
-			// PM16 and paged V86 (e.g. NT 3.1 NTVDM) do not mask linear cs_base + ip16 to 20 bits.
-			self.cs_base.wrapping_add(self.cur & 0xFFFF)
-		} else {
-			(self.cs_base.wrapping_add(self.cur & 0xFFFF)) & 0xFFFFF
-		};
+		let lin = linear_code_addr(self.cs_base, self.cur, self.is32, self.pm16, self.paging, self.a20);
 		let b = fetch_byte(self.ram, self.cr3, lin, self.paging, self.pae, self.user, self.touched, self.touched_bytes, self.touched_va_pages)?;
 		self.cur = if self.is32 { self.cur.wrapping_add(1) } else { (self.cur.wrapping_add(1)) & 0xFFFF };
 		Some(b)
@@ -3703,6 +3714,7 @@ fn decode_block(
 	pae: bool,
 	is32: bool,
 	pm16: bool,
+	a20: bool,
 	cs_base: u32,
 	cs_limit: u32,
 	user: bool,
@@ -3715,7 +3727,7 @@ fn decode_block(
 	touched_va_pages: &mut Vec<(u32, u32)>,
 ) -> Block {
 	let mut insns = Vec::with_capacity(16);
-	let mut r = Reader { ram, cr3, cur: entry, paging, pae, is32, pm16, cs_base, cs_limit, user, touched, touched_bytes, touched_va_pages };
+	let mut r = Reader { ram, cr3, cur: entry, paging, pae, is32, pm16, a20, cs_base, cs_limit, user, touched, touched_bytes, touched_va_pages };
 	let start = entry;
 	let mut terminated = false;
 
@@ -4659,7 +4671,7 @@ pub fn compile_batch_v86_dedup_excluding(
 	shared_mem: bool,
 	excluded_phys_pages: &HashSet<u32>,
 ) -> Option<CompiledBatch> {
-	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, true, pae, false, false, cs_base, u32::MAX, true, false, false, false, true, false, state_ptr, shared_mem, excluded_phys_pages)
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, true, pae, false, false, true, cs_base, u32::MAX, true, false, false, false, true, false, state_ptr, shared_mem, excluded_phys_pages)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4681,7 +4693,7 @@ pub fn compile_batch_dedup_excluding_ex(
 	shared_mem: bool,
 	excluded_phys_pages: &HashSet<u32>,
 ) -> Option<CompiledBatch> {
-	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, u32::MAX, user, priv0, sse_ok, iopl_ok, false, false, state_ptr, shared_mem, excluded_phys_pages)
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, pm16, cs_base, u32::MAX, user, priv0, sse_ok, iopl_ok, false, false, state_ptr, shared_mem, excluded_phys_pages)
 }
 
 /// Same as `compile_batch_dedup_excluding_ex`, with optional `no_bfs` hot-set mode
@@ -4706,7 +4718,7 @@ pub fn compile_batch_dedup_excluding_nobfs(
 	excluded_phys_pages: &HashSet<u32>,
 	no_bfs: bool,
 ) -> Option<CompiledBatch> {
-	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, u32::MAX, user, priv0, sse_ok, iopl_ok, false, no_bfs, state_ptr, shared_mem, excluded_phys_pages)
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, pm16, cs_base, u32::MAX, user, priv0, sse_ok, iopl_ok, false, no_bfs, state_ptr, shared_mem, excluded_phys_pages)
 }
 
 /// Same as `compile_batch_dedup_excluding_nobfs`, enforcing `cs_limit` during PM16 decode.
@@ -4731,7 +4743,33 @@ pub fn compile_batch_dedup_excluding_nobfs_pm16(
 	excluded_phys_pages: &HashSet<u32>,
 	no_bfs: bool,
 ) -> Option<CompiledBatch> {
-	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, cs_limit, user, priv0, sse_ok, iopl_ok, false, no_bfs, state_ptr, shared_mem, excluded_phys_pages)
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, pm16, cs_base, cs_limit, user, priv0, sse_ok, iopl_ok, false, no_bfs, state_ptr, shared_mem, excluded_phys_pages)
+}
+
+/// Same as `compile_batch_dedup_excluding_nobfs_pm16`, with explicit A20 gate state for 16-bit real mode.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_batch_dedup_excluding_nobfs_pm16_a20(
+	ram: &Ram,
+	cr3: u32,
+	seeds: &[u32],
+	skip_eips: &[u32],
+	paging: bool,
+	pae: bool,
+	is32: bool,
+	pm16: bool,
+	a20: bool,
+	cs_base: u32,
+	cs_limit: u32,
+	user: bool,
+	priv0: bool,
+	sse_ok: bool,
+	iopl_ok: bool,
+	state_ptr: u32,
+	shared_mem: bool,
+	excluded_phys_pages: &HashSet<u32>,
+	no_bfs: bool,
+) -> Option<CompiledBatch> {
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, a20, cs_base, cs_limit, user, priv0, sse_ok, iopl_ok, false, no_bfs, state_ptr, shared_mem, excluded_phys_pages)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4744,6 +4782,7 @@ fn compile_batch_dedup_inner(
 	pae: bool,
 	is32: bool,
 	pm16: bool,
+	a20: bool,
 	cs_base: u32,
 	cs_limit: u32,
 	user: bool,
@@ -4789,13 +4828,7 @@ fn compile_batch_dedup_inner(
 			break;
 		}
 		if !excluded_phys_pages.is_empty() {
-			let lin = if is32 {
-				eip
-			} else if pm16 || paging {
-				cs_base.wrapping_add(eip & 0xFFFF)
-			} else {
-				(cs_base.wrapping_add(eip & 0xFFFF)) & 0xFFFFF
-			};
+			let lin = linear_code_addr(cs_base, eip, is32, pm16, paging, a20);
 			if let Some((phys_page, _)) = JitContext::translate_page_ro(ram, cr3, lin, paging, pae, false, user) {
 				if excluded_phys_pages.contains(&phys_page) {
 					continue;
@@ -4805,7 +4838,7 @@ fn compile_batch_dedup_inner(
 		let saved_touched_len = touched_pages.len();
 		let saved_bytes_len = touched_bytes.len();
 		let saved_va_len = touched_va_pages.len();
-		let b = decode_block(ram, cr3, eip, paging, pae, is32, pm16, cs_base, cs_limit, user, priv0, sse_ok, iopl_ok, v86, &mut touched_pages, &mut touched_bytes, &mut touched_va_pages);
+		let b = decode_block(ram, cr3, eip, paging, pae, is32, pm16, a20, cs_base, cs_limit, user, priv0, sse_ok, iopl_ok, v86, &mut touched_pages, &mut touched_bytes, &mut touched_va_pages);
 		if !excluded_phys_pages.is_empty()
 			&& touched_pages[saved_touched_len..].iter().any(|p| excluded_phys_pages.contains(p))
 		{
@@ -4898,11 +4931,11 @@ fn compile_batch_dedup_inner(
 		Instr::XmmXorRR { .. } | Instr::XmmMovRR { .. } | Instr::XmmLoadM { .. } | Instr::XmmStoreM { .. }
 	)));
 	let batch_flags = if uses_sse { BATCH_FLAG_USES_SSE } else { 0 };
-	let wasm = emit_module(&blocks, &indirect_hints, &block_map, paging, is32, pm16, state_ptr, shared_mem);
+	let wasm = emit_module(&blocks, &indirect_hints, &block_map, paging, is32, pm16, a20, state_ptr, shared_mem);
 	Some(CompiledBatch { wasm, entries, code_pages: touched_pages, code_bytes: touched_bytes, code_va_pages: touched_va_pages, flags: batch_flags })
 }
 
-fn emit_module(blocks: &[Block], indirect_hints: &[Option<u32>], block_map: &HashMap<u32, u32>, paging: bool, is32: bool, pm16: bool, state_ptr: u32, shared_mem: bool) -> Vec<u8> {
+fn emit_module(blocks: &[Block], indirect_hints: &[Option<u32>], block_map: &HashMap<u32, u32>, paging: bool, is32: bool, pm16: bool, a20: bool, state_ptr: u32, shared_mem: bool) -> Vec<u8> {
 	let n = blocks.len();
 	let mut out = WasmBuf::new();
 	// Magic + version
@@ -5021,7 +5054,7 @@ fn emit_module(blocks: &[Block], indirect_hints: &[Option<u32>], block_map: &Has
 	out.section(7, &sec.bytes);
 
 	// Section 10: Code section
-	let mut body = Emitter { w: WasmBuf::new(), paging, is32, pm16, br_dispatch: 0, br_exit: 0, pending_insns: 0, next_ic_global: 0, ic_global_limit: ic_global_count };
+	let mut body = Emitter { w: WasmBuf::new(), paging, is32, pm16, a20, br_dispatch: 0, br_exit: 0, pending_insns: 0, next_ic_global: 0, ic_global_limit: ic_global_count };
 	// Local declarations: 31 i32 locals + 2 i64 locals
 	body.w.uleb(2);
 	body.w.uleb(NUM_EXTRA_I32_LOCALS);
@@ -6305,10 +6338,13 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 						};
 					em.w.lget(L_TMP_A); em.w.lget(L_STATE); em.w.load32(sel_off); em.w.u8(op::I32_EQ);
 					em.w.lget(L_STATE); em.w.load32(cur_val_off); em.w.u8(op::I32_AND);
-					// Null->null selector pop never reads GDT/LDT, so stay in JIT even if cur_valid was cleared.
-					em.w.lget(L_TMP_A); em.w.lget(L_STATE); em.w.load32(sel_off); em.w.u8(op::I32_OR);
-					em.w.u32c(0xFFFC); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
-					em.w.u8(op::I32_OR);
+					if em.is32 || em.pm16 {
+						// Null->null selector pop never reads GDT/LDT, so stay in JIT even if cur_valid was cleared.
+						// Only valid in protected mode; real mode/V86 selectors 0x0000..=0x0003 have distinct bases.
+						em.w.lget(L_TMP_A); em.w.lget(L_STATE); em.w.load32(sel_off); em.w.u8(op::I32_OR);
+						em.w.u32c(0xFFFC); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
+						em.w.u8(op::I32_OR);
+					}
 					em.w.u8(op::IF); em.w.u8(op::VOID);
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.emit_set_reg(4, if em.is32 { 4 } else { 2 });
 					em.w.u8(op::ELSE);
@@ -6348,7 +6384,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.u8(op::IF); em.w.u8(op::VOID);
 					em.emit_exit(cur, EXIT_BAIL, 1);
 					em.w.u8(op::END);
-					if em.pm16 {
+					if em.pm16 || !em.is32 {
 						if *sreg == 0 {
 							em.w.lget(L_STATE); em.w.load32(ST_ES_BASE); em.w.lset(L_ES_BASE);
 						} else {
@@ -6372,9 +6408,9 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_STATE); em.w.load32(ST_FS_BASE); em.w.lset(L_FS_BASE);
 				} else if *sreg == 5 {
 					em.w.lget(L_STATE); em.w.load32(ST_GS_BASE); em.w.lset(L_GS_BASE);
-				} else if em.pm16 && *sreg == 0 {
+				} else if (em.pm16 || !em.is32) && *sreg == 0 {
 					em.w.lget(L_STATE); em.w.load32(ST_ES_BASE); em.w.lset(L_ES_BASE);
-				} else if em.pm16 && *sreg == 3 {
+				} else if (em.pm16 || !em.is32) && *sreg == 3 {
 					em.w.lget(L_STATE); em.w.load32(ST_DS_BASE); em.w.lset(L_DS_BASE);
 				}
 				count_acc += 1;
@@ -8188,9 +8224,9 @@ mod tests {
 
 		// V86 with IOPL < 3 (iopl_ok=false) must bail on both pushf and popf.
 		ram[0x1020..0x1024].copy_from_slice(&[0x9C, 0xC3, 0x9D, 0xC3]);
-		let v86_pushf = compile_batch_dedup_inner(&ram, 0, &[0x1020], &[], false, false, false, false, 0, 0xFFFF, true, false, false, false, true, false, 0x100, false, &empty);
+		let v86_pushf = compile_batch_dedup_inner(&ram, 0, &[0x1020], &[], false, false, false, false, false, 0, 0xFFFF, true, false, false, false, true, false, 0x100, false, &empty);
 		assert!(v86_pushf.is_none());
-		let v86_popf = compile_batch_dedup_inner(&ram, 0, &[0x1022], &[], false, false, false, false, 0, 0xFFFF, true, false, false, false, true, false, 0x100, false, &empty);
+		let v86_popf = compile_batch_dedup_inner(&ram, 0, &[0x1022], &[], false, false, false, false, false, 0, 0xFFFF, true, false, false, false, true, false, 0x100, false, &empty);
 		assert!(v86_popf.is_none());
 	}
 
@@ -8466,5 +8502,103 @@ mod tests {
 			.expect("mov edi, cr2 batch");
 		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
 		assert_eq!(batch.entries, vec![(0x1000, 0)]);
+	}
+
+	fn count_subslice(haystack: &[u8], needle: &[u8]) -> usize {
+		if needle.is_empty() || haystack.len() < needle.len() {
+			return 0;
+		}
+		haystack.windows(needle.len()).filter(|w| *w == needle).count()
+	}
+
+	#[test]
+	fn real_mode_linear_code_addr_and_a20_hma_emission() {
+		assert_eq!(linear_code_addr(0xFFFF0, 0x0010, false, false, false, false), 0x00000);
+		assert_eq!(linear_code_addr(0xFFFF0, 0x0010, false, false, false, true), 0x100000);
+		assert_eq!(linear_code_addr(0xFFFF0, 0xFFFF, false, false, false, false), 0x0FFEF);
+		assert_eq!(linear_code_addr(0xFFFF0, 0xFFFF, false, false, false, true), 0x10FFEF);
+		assert_eq!(linear_code_addr(0xFFFF0, 0x0010, false, true, false, false), 0x100000);
+		assert_eq!(linear_code_addr(0xFFFF0, 0x0010, false, false, true, false), 0x100000);
+
+		let mut ram = Ram::zeroed(0x20_0000);
+		let empty = HashSet::new();
+		// Put `mov ax, [si]; ret` at both IVT (0x00000) and HMA (0x100000).
+		let code: &[u8] = &[0x8B, 0x04, 0xC3];
+		ram.write_phys(0x00000, code);
+		ram.write_phys(0x100000, code);
+
+		let mut mask_fffff = WasmBuf::new();
+		mask_fffff.u32c(0xFFFFF);
+		mask_fffff.u8(op::I32_AND);
+
+		let mut hma_cmp = WasmBuf::new();
+		hma_cmp.u32c(0x100000);
+		hma_cmp.u8(op::I32_LT_U);
+
+		let a20_off = compile_batch_dedup_excluding_nobfs_pm16_a20(
+			&ram, 0, &[0x0010], &[], false, false, false, false, false, 0xFFFF0, u32::MAX, false, true, false, true, 0x100, false, &empty, false,
+		).expect("real mode a20=false HMA wrap batch");
+		assert!(a20_off.code_pages.contains(&0x00000));
+		assert!(!a20_off.code_pages.contains(&0x100000));
+		assert_eq!(count_subslice(&a20_off.wasm, &mask_fffff.bytes), 2);
+		assert_eq!(count_subslice(&a20_off.wasm, &hma_cmp.bytes), 0);
+
+		let a20_on = compile_batch_dedup_excluding_nobfs_pm16_a20(
+			&ram, 0, &[0x0010], &[], false, false, false, false, true, 0xFFFF0, u32::MAX, false, true, false, true, 0x100, false, &empty, false,
+		).expect("real mode a20=true HMA batch");
+		assert!(a20_on.code_pages.contains(&0x100000));
+		assert!(!a20_on.code_pages.contains(&0x00000));
+		assert_eq!(count_subslice(&a20_on.wasm, &mask_fffff.bytes), 0);
+		assert_eq!(count_subslice(&a20_on.wasm, &hma_cmp.bytes), 2);
+	}
+
+	#[test]
+	fn real_mode_pop_and_mov_es_ds_reload_bases_and_guard_fs_null_shortcut() {
+		let mut ram = Ram::zeroed(0x20_0000);
+		let empty = HashSet::new();
+		// pop es; pop ds; mov es, ax; mov ds, bx; ret
+		let es_ds_code: &[u8] = &[0x07, 0x1F, 0x8E, 0xC0, 0x8E, 0xDB, 0xC3];
+		ram.write_phys(0x1000, es_ds_code);
+		// pop fs; pop gs; ret
+		let fs_gs_code: &[u8] = &[0x0F, 0xA1, 0x0F, 0xA9, 0xC3];
+		ram.write_phys(0x1020, fs_gs_code);
+
+		let mut reload_es = WasmBuf::new();
+		reload_es.lget(L_STATE);
+		reload_es.load32(ST_ES_BASE);
+		reload_es.lset(L_ES_BASE);
+
+		let mut reload_ds = WasmBuf::new();
+		reload_ds.lget(L_STATE);
+		reload_ds.load32(ST_DS_BASE);
+		reload_ds.lset(L_DS_BASE);
+
+		let mut null_shortcut = WasmBuf::new();
+		null_shortcut.u32c(0xFFFC);
+		null_shortcut.u8(op::I32_AND);
+
+		let rm_es_ds = compile_batch_dedup_excluding_nobfs_pm16_a20(
+			&ram, 0, &[0x1000], &[], false, false, false, false, true, 0, u32::MAX, false, true, false, true, 0x100, false, &empty, false,
+		).expect("real mode es/ds reload batch");
+		// Prologue + pop es + mov es, ax (and same for ds).
+		assert_eq!(count_subslice(&rm_es_ds.wasm, &reload_es.bytes), 3);
+		assert_eq!(count_subslice(&rm_es_ds.wasm, &reload_ds.bytes), 3);
+
+		let pm32_es_ds = compile_batch_dedup_excluding_nobfs_pm16_a20(
+			&ram, 0, &[0x1000], &[], false, false, true, false, true, 0, u32::MAX, false, true, false, true, 0x100, false, &empty, false,
+		).expect("pm32 es/ds batch");
+		// Flat 32-bit mode loads ES/DS base only in the prologue.
+		assert_eq!(count_subslice(&pm32_es_ds.wasm, &reload_es.bytes), 1);
+		assert_eq!(count_subslice(&pm32_es_ds.wasm, &reload_ds.bytes), 1);
+
+		let rm_fs_gs = compile_batch_dedup_excluding_nobfs_pm16_a20(
+			&ram, 0, &[0x1020], &[], false, false, false, false, true, 0, u32::MAX, false, true, false, true, 0x100, false, &empty, false,
+		).expect("real mode fs/gs pop batch");
+		assert_eq!(count_subslice(&rm_fs_gs.wasm, &null_shortcut.bytes), 0);
+
+		let pm32_fs_gs = compile_batch_dedup_excluding_nobfs_pm16_a20(
+			&ram, 0, &[0x1020], &[], false, false, true, false, true, 0, u32::MAX, false, true, false, true, 0x100, false, &empty, false,
+		).expect("pm32 fs/gs pop batch");
+		assert_eq!(count_subslice(&pm32_fs_gs.wasm, &null_shortcut.bytes), 2);
 	}
 }
