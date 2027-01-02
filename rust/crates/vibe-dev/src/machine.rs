@@ -3333,6 +3333,18 @@ impl Machine {
 		let fd1_type = disks.get(&0x01).map(|d| d.geometry.drive_type & 0x0F).unwrap_or(0);
 		chip.cmos[0x10] = (fd0_type << 4) | fd1_type;
 
+		// Populate CMOS hard disk type bytes (0x12 + extended types 0x19/0x1A) so legacy
+		// AT drivers such as Windows NT 3.51 Atdisk.sys detect primary IDE drives 0x80/0x81.
+		// Type 0x0F in CMOS 0x12 directs readers to extended type 47 (FDPT at INT 41h/46h).
+		let hdd0 = disks.contains_key(&0x80);
+		let hdd1 = disks.contains_key(&0x81);
+		chip.cmos[0x12] = ((if hdd0 { 0x0F } else { 0x00 }) << 4) | (if hdd1 { 0x0F } else { 0x00 });
+		chip.cmos[0x19] = if hdd0 { 47 } else { 0 };
+		chip.cmos[0x1A] = if hdd1 { 47 } else { 0 };
+		let csum: u16 = chip.cmos[0x10..=0x2D].iter().map(|&b| b as u16).sum();
+		chip.cmos[0x2E] = (csum >> 8) as u8;
+		chip.cmos[0x2F] = csum as u8;
+
 		// Attach HDDs 0x80 and 0x81 to the primary ATA/IDE channel, sharing backing sectors with INT 13h.
 		let mut ide = IdeController::default();
 		for slot in 0..2u8 {

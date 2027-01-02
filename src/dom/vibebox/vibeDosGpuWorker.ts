@@ -1262,8 +1262,12 @@ class VibeDosGpuRenderer {
 		if (!Number.isSafeInteger(pixelCount) || pixelCount * 4 > videoBytes.byteLength) return false;
 
 		const resized = width !== this.width || height !== this.height;
+		const backendNeedsFull =
+			!this.hasRenderedFrame ||
+			(this.backend === 'webgl2' && (this.glTexWidth !== width || this.glTexHeight !== height)) ||
+			(this.backend === 'webgpu' && !this.gpuTexture);
 		const consecutive = !tornMeta && this.lastSeq !== 0 && metaSeq === this.lastSeq + 1;
-		const forceFull = resized || !this.shadowValid || this.lastSeq === 0;
+		const forceFull = resized || !this.shadowValid || this.lastSeq === 0 || backendNeedsFull;
 
 		let dx0 = 0;
 		let dy0 = 0;
@@ -1300,12 +1304,12 @@ class VibeDosGpuRenderer {
 		} else {
 			const shadowU32 = this.shadowU32;
 			if (shadowU32.length < pixelCount) return false;
-			this.lastSeq = metaSeq;
 			// Scan only the published dirty band when consecutive; otherwise diff the whole shadow
 			// framebuffer so skipped CPU frames still upload only the tight changed rectangle.
 			const scanY0 = consecutive ? Math.max(0, Math.min(height, dirtyY0)) : 0;
 			const scanY1 = consecutive ? Math.max(scanY0, Math.min(height, dirtyY1)) : height;
 			if (scanY1 <= scanY0) {
+				this.lastSeq = metaSeq;
 				if (this.backend === 'webgl2') {
 					this.drawCurrentTexture();
 				}
@@ -1334,6 +1338,12 @@ class VibeDosGpuRenderer {
 				if (y < minY) minY = y;
 				maxY = y;
 			}
+			// If the producer swapped frames mid-diff, force a full re-sync on the next tick.
+			if (Atomics.load(ctrl, CTRL_FRAME_SEQ) !== metaSeq) {
+				this.shadowValid = false;
+				return false;
+			}
+			this.lastSeq = metaSeq;
 			if (maxY < minY || maxX < minX) {
 				if (this.backend === 'webgl2' && this.hasRenderedFrame) {
 					this.drawCurrentTexture();

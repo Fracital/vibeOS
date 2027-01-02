@@ -2180,8 +2180,12 @@ export class VibeDosDedicatedWorker {
 			return;
 		}
 		const hit = this.win16CursorState.read(ram, machine.cpu, ptCursorPa, true);
-		if (hit) {
+		const displayPatched = this.win16CursorState.isDisplayPatched();
+		if (hit || displayPatched) {
 			this.maybeNudgeEraseBakedCursor(machine);
+		}
+		if (displayPatched && !hit) {
+			this.cursorSprites.setSuppressedInRam(true);
 		}
 		const key = hit ? `${hit.handle}:${hit.shapePa}` : '';
 		if (key === this.lastWin16CursorKey) return;
@@ -2733,6 +2737,12 @@ export class VibeDosDedicatedWorker {
 		const { width, height } = this.pendingDisplayResize;
 		this.pendingDisplayResize = null;
 		this.machine.requestDisplayResize(width, height);
+		// Force a full framebuffer publish on the next frame so guest mode-set resizes
+		// (including same-dimension fallbacks like 1280x646 -> 800x600) never leave stale
+		// or cleared VRAM bands unrefreshed in the GPU worker texture.
+		this.lastPublishedWidth = 0;
+		this.lastPublishedHeight = 0;
+		this.lastPublishedMode = -1;
 		if (
 			this.win31DisplayResizer.tryResize(this.machine, width, height) ||
 			this.win30DisplayResizer.tryResize(this.machine, width, height)
@@ -2742,10 +2752,6 @@ export class VibeDosDedicatedWorker {
 			this.guestMouseSync.detect(this.machine.memory.ram, nextScreen.width, nextScreen.height, false, false);
 			this.lastMouseScreenW = nextScreen.width;
 			this.lastMouseScreenH = nextScreen.height;
-			// Force a full framebuffer publish on the next frame even if dimensions matched.
-			this.lastPublishedWidth = 0;
-			this.lastPublishedHeight = 0;
-			this.lastPublishedMode = -1;
 		}
 		this.wakeNow();
 	}

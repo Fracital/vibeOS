@@ -763,6 +763,28 @@ impl Bios {
 
 		// System configuration table at F000:E6F5 for INT 15h AH=C0h.
 		write_rom(ram, 0xE6F5, &[0x08, 0x00, 0xFC, 0x01, 0x00, 0x70, 0x00, 0x00, 0x00, 0x00]);
+		// Fixed Disk Parameter Tables (FDPT) at IBM AT standard offsets F000:E401 (INT 41h)
+		// and F000:E411 (INT 46h) so CMOS type 47 drives expose real CHS geometry.
+		let install_fdpt = |ram: &mut [u8], drive: u8, rom_off: u32, vec: u8| {
+			if let Some(d) = disks.get(&drive) {
+				let g = d.geometry;
+				let cyl = g.cylinders.min(0xFFFF) as u16;
+				let heads = g.heads.min(0xFF) as u8;
+				let spt = g.sectors_per_track.min(0xFF) as u8;
+				let ctl = if heads > 8 { 0x08 } else { 0x00 };
+				let mut fdpt = [0u8; 16];
+				fdpt[0..2].copy_from_slice(&cyl.to_le_bytes());
+				fdpt[2] = heads;
+				fdpt[5..7].copy_from_slice(&0xFFFFu16.to_le_bytes());
+				fdpt[8] = ctl;
+				fdpt[12..14].copy_from_slice(&cyl.to_le_bytes());
+				fdpt[14] = spt;
+				write_rom(ram, rom_off, &fdpt);
+				set_ivt(ram, vec, BIOS_ROM_SEG as u16, rom_off as u16);
+			}
+		};
+		install_fdpt(ram, 0x80, 0xE401, 0x41);
+		install_fdpt(ram, 0x81, 0xE411, 0x46);
 		// BIOS date at F000:FFF5 and IBM AT model byte at F000:FFFE.
 		write_rom(ram, 0xFFF5, b"01/01/99");
 		write_rom(ram, 0xFFFE, &[0xFC]);
@@ -1719,9 +1741,12 @@ impl Bios {
 				e[e_len] = (0x100000, high_end - 0x100000, 1);
 				e_len += 1;
 			}
-			e[e_len] = (crate::ram::PCI_HOLE_START, crate::ram::HIGH_RAM_BASE - crate::ram::PCI_HOLE_START, 2);
-			e_len += 1;
+			// Only emit the 0xE000_0000..0x1_0000_0000 PCI MMIO hole (and high RAM) when RAM
+			// actually spills above 3.5 GiB. Windows NT 3.51 NTLDR includes that 512 MiB
+			// Type 2 entry in reported memory ([786240 Kb] instead of [261952 Kb]).
 			if ram_size > crate::ram::PCI_HOLE_START {
+				e[e_len] = (crate::ram::PCI_HOLE_START, crate::ram::HIGH_RAM_BASE - crate::ram::PCI_HOLE_START, 2);
+				e_len += 1;
 				e[e_len] = (crate::ram::HIGH_RAM_BASE, ram_size - crate::ram::PCI_HOLE_START, 1);
 				e_len += 1;
 			}
@@ -3043,5 +3068,67 @@ mod tests {
 			assert_eq!(bytes_per_scan, expected_pitch, "mode {mode:#x} BytesPerScanLine");
 			assert_eq!(lin_bytes_per_scan, expected_pitch, "mode {mode:#x} LinBytesPerScanLine");
 		}
+	}
+
+	#[test]
+	fn cold_boot_sets_cmos_hdd_fdpt_and_omits_pci_hole_below_3_5g() {
+		use crate::disk::{Disk, MemSource};
+		use crate::machine::ColdBootConfig;
+
+		let mut img = vec![0u8; 2 * 1024 * 1024];
+		img[510] = 0x55;
+		img[511] = 0xAA;
+		let disk = Disk::new(Box::new(MemSource(img)), 0x80, false);
+		let expected_geom = disk.geometry;
+		let cfg = ColdBootConfig::default()
+			.with_ram_size(256 << 20)
+			.with_vram_size(16 << 20)
+			.with_disk(0x80, disk);
+		let mut m = Machine::boot_cold(cfg).expect("boot_cold");
+
+		// CMOS 0x12/0x19 + standard checksum (0x10..=0x2D) expose HDD 0 type 47.
+		assert_eq!(m.board.hw.chip.cmos[0x12], 0xF0);
+		assert_eq!(m.board.hw.chip.cmos[0x19], 47);
+		assert_eq!(m.board.hw.chip.cmos[0x1A], 0);
+		let csum: u16 = m.board.hw.chip.cmos[0x10..=0x2D].iter().map(|&b| b as u16).sum();
+		assert_eq!(
+			u16::from_be_bytes([m.board.hw.chip.cmos[0x2E], m.board.hw.chip.cmos[0x2F]]),
+			csum
+		);
+
+		// IVT INT 41h points to the 16-byte FDPT at F000:E401 matching drive 0x80 CHS geometry.
+		let off = u16::from_le_bytes([m.board.hw.ram[0x41 * 4], m.board.hw.ram[0x41 * 4 + 1]]);
+		let seg = u16::from_le_bytes([m.board.hw.ram[0x41 * 4 + 2], m.board.hw.ram[0x41 * 4 + 3]]);
+		assert_eq!((seg, off), (0xF000, 0xE401));
+		let fdpt_pa = ((seg as usize) << 4) + off as usize;
+		let fdpt = &m.board.hw.ram[fdpt_pa..fdpt_pa + 16];
+		assert_eq!(u16::from_le_bytes([fdpt[0], fdpt[1]]) as u32, expected_geom.cylinders);
+		assert_eq!(fdpt[2] as u32, expected_geom.heads);
+		assert_eq!(fdpt[14] as u32, expected_geom.sectors_per_track);
+
+		// E820 at 256 MiB omits the 0xE000_0000..0x1_0000_0000 PCI hole so NT 3.51 NTLDR
+		// reports 256 MiB instead of 768 MiB.
+		m.cpu.load_segment(&mut m.board.hw, ES, 0x1000);
+		let dst = 0x10000usize;
+		let mut cont = 0u32;
+		let mut seen_hole = false;
+		for _ in 0..16 {
+			m.cpu.gpr[AX] = 0xE820;
+			m.cpu.gpr[BX] = cont as u64;
+			m.cpu.gpr[CX] = 20;
+			m.cpu.gpr[DX] = 0x534D_4150;
+			m.cpu.gpr[DI] = 0;
+			m.board.bios.int15(&mut m.cpu, &mut m.board.hw);
+			let b = &m.board.hw.ram[dst..dst + 20];
+			let base = u64::from_le_bytes(b[0..8].try_into().unwrap());
+			if base == crate::ram::PCI_HOLE_START {
+				seen_hole = true;
+			}
+			cont = m.cpu.gpr[BX] as u32;
+			if cont == 0 {
+				break;
+			}
+		}
+		assert!(!seen_hole, "256 MiB E820 map must omit the 0xE000_0000 PCI hole");
 	}
 }

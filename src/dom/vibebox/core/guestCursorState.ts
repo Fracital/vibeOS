@@ -1419,6 +1419,10 @@ export class Win16GuestCursorState {
 		return true;
 	}
 
+	isDisplayPatched(): boolean {
+		return this.displayPatch !== null && this.displayPatch.stage !== DisplayPatchStage.Restored;
+	}
+
 	// Restores DISPLAY.DRV cursor entry points and any fallback-blanked Win16 CURSORSHAPE
 	// AND/XOR masks in guest RAM (used when Pointer Lock disables the host DOM cursor).
 	restoreWin16Cursors(ram: Uint8Array, cpu?: Win16CpuLike): number {
