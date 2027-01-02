@@ -1678,29 +1678,50 @@ fn patch_user_dgroup_screen_globals(
 		} else if v0 == old_w.wrapping_add(12) && v1 == old_h.wrapping_add(12) {
 			writes.push((a, new_w.wrapping_add(12)));
 			writes.push((a + 2, new_h.wrapping_add(12)));
-		} else if v0 == old_h && v1 == old_w {
+		} else if (v0 == old_h && v1 == old_w)
+			|| (v0 == 480
+				&& v1 == 640
+				&& off + 10 <= global_end
+				&& read_phys_u16(&hw.ram, a + 4) == Some(0)
+				&& read_phys_u16(&hw.ram, a + 6) == Some(0)
+				&& read_phys_u16(&hw.ram, a + 8) == Some(640)
+				&& read_phys_u16(&hw.ram, a + 10).is_some_and(|y| (432..=480).contains(&y)))
+		{
+			// Rebaked legacy snapshots can leave boot-time (480, 640, 0, 0, 640, y) in USER DGROUP
+			// after resizing, so match that exact rcWork signature in addition to (old_h, old_w).
+			let (base_w, base_h) = if v0 == old_h && v1 == old_w {
+				(old_w, old_h)
+			} else {
+				(640, 480)
+			};
 			// Win 3.0 (+0x07FE/+0x0800) and Win 2.03 (+0x06E0/+0x06E2) store (cyScreen, cxScreen)
-			// immediately ahead of rcSysMenu / rcWork (0, 0, old_w, old_h - delta).
+			// immediately ahead of rcSysMenu / rcWork (0, 0, base_w, base_h - delta).
 			writes.push((a, new_h));
 			writes.push((a + 2, new_w));
 			if off + 10 <= global_end
 				&& read_phys_u16(&hw.ram, a + 4) == Some(0)
 				&& read_phys_u16(&hw.ram, a + 6) == Some(0)
-				&& read_phys_u16(&hw.ram, a + 8) == Some(old_w)
+				&& read_phys_u16(&hw.ram, a + 8) == Some(base_w)
 			{
 				let y = read_phys_u16(&hw.ram, a + 10).unwrap_or(0);
-				if y >= old_h.saturating_sub(48) && y <= old_h {
-					let delta = old_h - y;
+				if y >= base_h.saturating_sub(48) && y <= base_h {
+					let delta = base_h - y;
 					writes.push((a + 8, new_w));
 					writes.push((a + 10, new_h.saturating_sub(delta)));
 				}
 			}
-		} else if v0 == old_w
+		} else if (v0 == old_w
 			&& v1 != old_h
 			&& off + 10 <= global_end
-			&& read_phys_u16(&hw.ram, a + 10) == Some(old_h)
+			&& read_phys_u16(&hw.ram, a + 10) == Some(old_h))
+			|| (off == 0x0A10
+				&& v0 == 640
+				&& v1 != 480
+				&& off + 10 <= global_end
+				&& read_phys_u16(&hw.ram, a + 10) == Some(480))
 		{
 			// OEMINFO / display metric block with cxScreen at +0 and cyScreen at +10.
+			// Match boot-time (640, 480) at Win 3.0 +0x0A10 when rebaked legacy snapshots leave it stale.
 			writes.push((a, new_w));
 			writes.push((a + 10, new_h));
 		} else if v0 == old_w.wrapping_add(8)
