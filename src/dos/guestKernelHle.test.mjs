@@ -908,3 +908,101 @@ test('KiXMMIZeroPageNoSave zeroes the page and leaves the registers the routine 
 	t.cpu.regs[hle.REG_ECX] = 0x301008;
 	assert.throws(() => t.call(), (e) => e instanceof CpuException && e.vector === 13);
 });
+
+test('GuestTrapManager.revalidate never orphans trap bytes when VA maps to a different frame', () => {
+	const ram = new Uint8Array(64 * 1024);
+	const view = new DataView(ram.buffer);
+	const host = {
+		ram,
+		view,
+		readPhys8: (pa) => ram[pa],
+		writePhys8: (pa, v) => { ram[pa] = v & 0xff; },
+		writePhysFast8: (pa, v) => { ram[pa] = v & 0xff; },
+		noteRamWrite: () => {},
+		bulk: null,
+		in8: () => 0,
+		out8: () => {},
+		registerCallback: () => {},
+	};
+	const va = 0x742a1610n;
+	const pa1 = 0x2000;
+	const pa2 = 0x4000;
+	const orig = Uint8Array.from([0x8b, 0xff, 0x55, 0x8b, 0xec]);
+	ram.set(orig, pa1);
+	ram.set(orig, pa2);
+
+	const mkSpace = (cr3, targetPa) => ({
+		is64: false,
+		paging: { cr3, pae: false, pse: false, longMode: false },
+		translate: (addr) => {
+			const off = Number(addr - va);
+			return off >= 0 && off < 16 ? targetPa + off : -1;
+		},
+		readBytes: (addr, len) => {
+			const off = Number(addr - va);
+			if (off < 0 || off + len > 16) return null;
+			return ram.slice(targetPa + off, targetPa + off + len);
+		},
+	});
+
+	let calls = 0;
+	const mgr = new hle.GuestTrapManager(host);
+	const trap = mgr.installTrap(mkSpace(0x1000n, pa1), va, {
+		name: 'dwmapi.dll!DwmIsCompositionEnabled',
+		convention: 'stdcall',
+		argCount: 1,
+		signatures: [''],
+		userMode: true,
+		processImage: true,
+		handler: () => {
+			calls++;
+			return 'return';
+		},
+	});
+	assert.ok(trap);
+	assert.deepEqual([...ram.subarray(pa1, pa1 + 3)], [0xfe, 0x38, hle.CB_GUEST_HLE]);
+
+	// Another process maps the same VA to a separate (COW) physical frame with clean bytes.
+	mgr.revalidate(() => mkSpace(0x2000n, pa2));
+	assert.equal(trap.active, true);
+	assert.equal(trap.phys[0], pa1);
+	assert.equal(mgr.findByPhys(pa1), trap);
+	assert.equal(mgr.findByPhys(pa2), null);
+	assert.deepEqual([...ram.subarray(pa1, pa1 + 3)], [0xfe, 0x38, hle.CB_GUEST_HLE]);
+	assert.deepEqual([...ram.subarray(pa2, pa2 + 3)], [0x8b, 0xff, 0x55]);
+
+	// Calling the trapped bytes on pa1 still dispatches cleanly without #UD.
+	const fakeCpu = {
+		is64: false,
+		cpl: 3,
+		eip: Number(va) + 3,
+		esp: 0x8000,
+		regs: new Uint32Array(8),
+		getReg(i) { return BigInt(i === hle.REG_ESP ? this.esp : this.regs[i]); },
+		setReg(i, v) { if (i === hle.REG_ESP) this.esp = Number(v); else this.regs[i] = Number(v); },
+		getIp() { return BigInt(this.eip); },
+		setIp(v) { this.eip = Number(v); },
+		reg32(i) { return i === hle.REG_ESP ? this.esp : this.regs[i]; },
+		setReg32(i, v) { if (i === hle.REG_ESP) this.esp = v >>> 0; else this.regs[i] = v >>> 0; },
+		ip32() { return this.eip >>> 0; },
+		setIp32(v) { this.eip = v >>> 0; },
+		translate: (a) => pa1 + Number(a - va),
+		translate32: (a) => pa1 + ((a >>> 0) - Number(va)),
+		addCycles: () => {},
+		fsBase: () => 0n,
+		interruptsEnabled: () => true,
+		raiseInvalidOpcode: () => { throw new CpuException(6); },
+	};
+	w32(ram, 0x8000, 0x12345678);
+	mgr.dispatch(fakeCpu);
+	assert.equal(calls, 1);
+
+	// Once pa1 no longer contains the trap bytes (frame discarded/reused), revalidate re-arms on pa2.
+	ram.fill(0x00, pa1, pa1 + 3);
+	mgr.revalidate(() => mkSpace(0x1000n, pa2));
+	assert.equal(trap.active, true);
+	assert.equal(trap.phys[0], pa2);
+	assert.equal(mgr.findByPhys(pa1), null);
+	assert.equal(mgr.findByPhys(pa2), trap);
+	assert.deepEqual([...ram.subarray(pa2, pa2 + 3)], [0xfe, 0x38, hle.CB_GUEST_HLE]);
+});

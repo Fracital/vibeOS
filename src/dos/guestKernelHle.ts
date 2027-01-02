@@ -977,7 +977,10 @@ export class GuestTrapManager {
 			const phys: number[] = [];
 			for (let i = 0; i < TRAP_BYTES; i++) phys.push(space.translate(trap.va + BigInt(i)));
 			if (phys.some((p) => p < 0)) continue;
-			if (trap.active && phys[0] === trap.phys[0] && this.trapBytesPresent(trap)) continue;
+			// Never drop an active trap while its trap opcode is still present in the old physical frame
+			// (for example when another process or a COW page maps the same VA to a different frame),
+			// or callers still mapped to the old frame will execute an orphaned 0xFE 0x38 0xC0 and fault #UD.
+			if (trap.active && this.trapBytesPresent(trap)) continue;
 			if (trap.active) this.byPhys.delete(trap.phys[0]);
 			trap.active = false;
 			trap.phys = phys;

@@ -525,7 +525,7 @@ export class GuestWinsockHle {
 		const mine = this.mine;
 		this.traps.revalidate(
 			() => space,
-			(t) => mine.has(t) && space.translate(t.va) >= 0,
+			(t) => mine.has(t) && space.paging.cr3 === t.cr3 && space.translate(t.va) >= 0,
 		);
 	}
 
