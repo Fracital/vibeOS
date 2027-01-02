@@ -229,3 +229,34 @@ test('single-cursor suppression blanks Win10 SURFACE bitmaps while host DOM curs
 	assert.ok(ram.subarray(maskPa, maskPa + 64).every((b) => b === 0x55));
 	assert.ok(ram.subarray(colorPa, colorPa + 64).every((b) => b === 0xaa));
 });
+
+test('suppressImmediately runs full objects + pairs passes on >16 MiB RAM when KNOWN_PAIR_ADDRESSES misses', () => {
+	// 256 MiB+ would need >16 slices per pass; 320 MiB triggers 20 slices for objects + 20 for pairs (40 > 24).
+	const ram = new Uint8Array(320 * 1024 * 1024);
+	// Place Win7 Uscu CURSOR + gasyscur in the upper half so objects pass runs all slices,
+	// and place the gpcur pair at an unlisted PA near the end so pairs pass must also complete.
+	const objPa = 0x10000000;
+	const objVa = 0xffb978f8;
+	const gasPa = 0x10001000;
+	const pairPa = 0x12000000;
+	// Uscu tag at -0x1c from strName.Buffer; strName.Buffer at objPa + 0x18
+	w32(ram, objPa - 4, 0x75637355);
+	w32(ram, objPa + 0x18, 32512);
+	w32(ram, objPa + 0x1c, 0x0001c001);
+	w32(ram, objPa + 0x20, 0x307);
+	w32(ram, gasPa, 0x00750000 + 32512);
+	w32(ram, gasPa + 4, objVa);
+	w32(ram, gasPa + 8, 0x00760000 + 32513);
+	w32(ram, gasPa + 12, 0xffb96c30);
+	// Unlisted gpcur pair with gptCursorAsync at +0x18
+	w32(ram, pairPa, objVa);
+	w32(ram, pairPa + 4, objVa);
+	w32(ram, pairPa + 0x18, 512);
+	w32(ram, pairPa + 0x1c, 384);
+
+	const st = new ModernGuestCursorState();
+	st.setHostDomCursorActive(true);
+	const shape = st.suppressImmediately(ram, { x: 512, y: 384 });
+	assert.equal(st.getPairAddress(), pairPa);
+	assert.deepEqual(shape, { resourceId: 32512, name: 'arrow', hidden: false, animated: false });
+});

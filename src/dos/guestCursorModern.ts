@@ -102,7 +102,8 @@ const UNCONFIRMED_LIMIT = 200;
 // pair physical addresses in the shipped states and checkpoints, tried before the scan; the scan
 // still runs to learn the cursor objects, then confirms the hint
 const KNOWN_PAIR_ADDRESSES: readonly number[] = [
-	0x1edd86c0, // Tiny 7 (legacy states/tiny7.vds.br hint; refresh after rebake from Jan 1 win7.vext.br)
+	0x1e1f46c0, // Tiny 7 (states/tiny7.vds.br?h=6f4034487c09 and tiny7-clean)
+	0x1edd86c0, // Tiny 7 (legacy hint)
 	0x01d9647c, // Tiny 10 (states/tiny10.vds.br)
 	0x0d09fe40, // Tiny 11 (current)
 	0x0199de40, // Tiny 11 (checkpoint)
@@ -955,16 +956,22 @@ export class ModernGuestCursorState {
 	// Synchronously completes cursor discovery and surface blanking on snapshot restore (tick 0)
 	// so the guest never draws a stale or duplicate cursor into the framebuffer.
 	suppressImmediately(ram: Uint8Array, pos: { x: number; y: number } | null): ModernCursorShape | null {
-		const maxSlices = Math.max(16, Math.ceil(ram.byteLength / SLICE_BYTES) + 4);
-		for (let i = 0; i < maxSlices; i++) {
+		const passSlices = Math.max(16, Math.ceil(ram.byteLength / SLICE_BYTES) + 4);
+		// Allow full objects + pairs passes when KNOWN_PAIR_ADDRESSES misses on a rebaked snapshot.
+		const maxLocateSlices = passSlices * 2 + 8;
+		const startAttempts = this.attempts;
+		const startUnconfirmed = this.unconfirmed;
+		for (let i = 0; i < maxLocateSlices; i++) {
 			if (this.locate(ram, pos) || this.phase === 'failed') break;
+			if (this.attempts > startAttempts) break;
+			if (this.phase === 'pairs' && this.unconfirmed > startUnconfirmed) break;
 		}
 		if (this.phase !== 'ready') return null;
 		const shape = this.read(ram, pos);
 		const wantBlank = this.hostDomCursorOverride ?? isHostDomCursorActive();
 		if (wantBlank && this.suppressPhase === 'scan' && (ram.byteOffset & 3) === 0) {
 			const u32 = new Uint32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2);
-			for (let i = 0; i < maxSlices && this.suppressPhase === 'scan'; i++) {
+			for (let i = 0; i < passSlices && this.suppressPhase === 'scan'; i++) {
 				this.scanSurfacesSlice(ram, u32);
 			}
 		}

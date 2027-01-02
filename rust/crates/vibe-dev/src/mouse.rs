@@ -3932,6 +3932,7 @@ pub struct WinNt35CursorSuppressor {
 	saved_bitmaps: HashMap<usize, Vec<u8>>,
 	sim_mask_chunks: Vec<(usize, usize)>,
 	sim_color_chunks: Vec<(usize, usize)>,
+	mono_mask_chunks: Vec<(usize, usize, usize)>,
 	csrss_cr3: u32,
 	gpcur_pair_pa: Option<usize>,
 	cursor_images: HashMap<u32, (u32, u32, i32, i32, Vec<u8>)>,
@@ -3977,6 +3978,7 @@ impl WinNt35CursorSuppressor {
 		}
 		self.sim_mask_chunks.clear();
 		self.sim_color_chunks.clear();
+		self.mono_mask_chunks.clear();
 		self.csrss_cr3 = 0;
 		self.gpcur_pair_pa = None;
 		self.cursor_images.clear();
@@ -4046,6 +4048,69 @@ impl WinNt35CursorSuppressor {
 			pd_pa += 0x1000;
 		}
 		None
+	}
+
+	/// Translates `va` through a 32-bit non-PAE NT Page Directory (`cr3`).
+	fn translate_va_with_cr3(ram: &[u8], cr3: u32, va: u32) -> Option<usize> {
+		if cr3 == 0 {
+			return None;
+		}
+		let pd_pa = (cr3 & !0xFFF) as usize;
+		let pde_idx = (va >> 22) as usize;
+		let pde_off = pd_pa.checked_add(pde_idx * 4)?;
+		if pde_off.checked_add(4)? > ram.len() {
+			return None;
+		}
+		let pde = u32::from_le_bytes(ram[pde_off..pde_off + 4].try_into().unwrap());
+		if (pde & 1) == 0 {
+			return None;
+		}
+		if (pde & 0x80) != 0 {
+			let pa = ((pde & !0x3F_FFFF) as usize).checked_add((va & 0x3F_FFFF) as usize)?;
+			return (pa.checked_add(4)? <= ram.len()).then_some(pa);
+		}
+		let pt_pa = (pde & !0xFFF) as usize;
+		if pt_pa.checked_add(0x1000)? > ram.len() {
+			return None;
+		}
+		let pte_idx = ((va >> 12) & 0x3FF) as usize;
+		let pte_off = pt_pa + pte_idx * 4;
+		let pte = u32::from_le_bytes(ram[pte_off..pte_off + 4].try_into().unwrap());
+		if (pte & 1) == 0 {
+			return None;
+		}
+		let pa = ((pte & !0xFFF) as usize).checked_add((va & 0xFFF) as usize)?;
+		(pa.checked_add(4)? <= ram.len()).then_some(pa)
+	}
+
+	/// Reads a `BMOBJ` header dword located `back` bytes before `field_pa` (virtual `self_va`).
+	/// Fast-paths intra-page reads; when `field_pa - back` crosses backwards across a 4 KiB page
+	/// boundary (e.g. NT 3.51 `OCR_APPSTARTING` `BMOBJ` at VA `0x00258008` whose `hsurf` sits at
+	/// VA `0x00257fec` on a non-contiguous physical page), translates `self_va - back` via
+	/// `csrss.exe`'s page tables.
+	fn read_bmobj_header_back(
+		&mut self,
+		ram: &[u8],
+		cpu_cr3: u32,
+		self_va: u32,
+		field_pa: usize,
+		back: usize,
+	) -> Option<u32> {
+		if (field_pa & 0xFFF) >= back && field_pa >= back {
+			let p = field_pa - back;
+			return Some(u32::from_le_bytes(ram[p..p + 4].try_into().unwrap()));
+		}
+		let back_u32 = back as u32;
+		if self_va < back_u32 {
+			return None;
+		}
+		self.find_pt_for_va_pa_any_nt_cr3(ram, cpu_cr3, self_va, field_pa)?;
+		let target_va = self_va.wrapping_sub(back_u32);
+		let target_pa = Self::translate_va_with_cr3(ram, self.csrss_cr3, target_va)?;
+		if (target_pa & 3) != 0 || target_pa.checked_add(4)? > ram.len() {
+			return None;
+		}
+		Some(u32::from_le_bytes(ram[target_pa..target_pa + 4].try_into().unwrap()))
 	}
 
 	/// Reads `len` virtually-contiguous bytes starting at `(va, pa)` across 4 KiB page boundaries.
@@ -4235,6 +4300,17 @@ impl WinNt35CursorSuppressor {
 					ram[chunk_pa..chunk_pa + chunk_len].fill(0x00);
 				}
 			}
+			for &(chunk_pa, chunk_len, and_len) in &self.mono_mask_chunks {
+				if chunk_pa + chunk_len <= ram.len() {
+					let a_end = and_len.min(chunk_len);
+					if ram[chunk_pa..chunk_pa + a_end].iter().any(|&b| b != 0xFF) {
+						ram[chunk_pa..chunk_pa + a_end].fill(0xFF);
+					}
+					if a_end < chunk_len && ram[chunk_pa + a_end..chunk_pa + chunk_len].iter().any(|&b| b != 0x00) {
+						ram[chunk_pa + a_end..chunk_pa + chunk_len].fill(0x00);
+					}
+				}
+			}
 			self.refresh_active_cursor(ram);
 			return self.saved_bitmaps.len();
 		}
@@ -4274,9 +4350,11 @@ impl WinNt35CursorSuppressor {
 					let l_delta = u32::from_le_bytes(ram[i + 20..i + 24].try_into().unwrap());
 					let i_fmt = u32::from_le_bytes(ram[i + 28..i + 32].try_into().unwrap());
 					if l_delta == 4 && i_fmt == 1 && pv_bits != 0 && pv_bits == pv_scan0 {
-						let hsurf = u32::from_le_bytes(ram[i - 0x1c..i - 0x18].try_into().unwrap());
-						if hsurf != 0 {
-							bm64_by_handle.entry(hsurf).or_default().push((pv_bits, i + 0x54));
+						let self_va = pv_bits.checked_sub(0x54).unwrap_or(0);
+						if let Some(hsurf) = self.read_bmobj_header_back(ram, cpu_cr3, self_va, i, 0x1c) {
+							if hsurf != 0 {
+								bm64_by_handle.entry(hsurf).or_default().push((pv_bits, i + 0x54));
+							}
 						}
 					}
 				}
@@ -4303,14 +4381,17 @@ impl WinNt35CursorSuppressor {
 					let pv_scan0 = u32::from_le_bytes(ram[i + 16..i + 20].try_into().unwrap());
 					let l_delta = u32::from_le_bytes(ram[i + 20..i + 24].try_into().unwrap()) as usize;
 					let i_fmt = u32::from_le_bytes(ram[i + 28..i + 32].try_into().unwrap());
-					let hdev = u32::from_le_bytes(ram[i - 0x08..i - 0x04].try_into().unwrap());
-					if hdev == 0 && pv_bits != 0 && pv_bits == pv_scan0 && l_delta > 0 && l_delta * 32 == cj {
-						let hsurf = u32::from_le_bytes(ram[i - 0x1c..i - 0x18].try_into().unwrap());
-						if hsurf != 0 {
-							if cj == 128 && l_delta == 4 && i_fmt == 1 {
-								sim_masks.push((hsurf, pv_bits, i + 0x54));
-							} else if (1..=6).contains(&i_fmt) {
-								sim_colors.push((hsurf, pv_bits, i + 0x54, cj));
+					if pv_bits != 0 && pv_bits == pv_scan0 && l_delta > 0 && l_delta * 32 == cj {
+						let self_va = pv_bits.checked_sub(0x54).unwrap_or(0);
+						if self.read_bmobj_header_back(ram, cpu_cr3, self_va, i, 0x08) == Some(0) {
+							if let Some(hsurf) = self.read_bmobj_header_back(ram, cpu_cr3, self_va, i, 0x1c) {
+								if hsurf != 0 {
+									if cj == 128 && l_delta == 4 && i_fmt == 1 {
+										sim_masks.push((hsurf, pv_bits, i + 0x54));
+									} else if (1..=6).contains(&i_fmt) {
+										sim_colors.push((hsurf, pv_bits, i + 0x54, cj));
+									}
+								}
 							}
 						}
 					}
@@ -4398,8 +4479,15 @@ impl WinNt35CursorSuppressor {
 		}
 
 		let mut count = 0usize;
+		self.mono_mask_chunks.clear();
 		for (pv_bits, bits_pa) in matched_bits {
-			if self.blank_surface_va(ram, cpu_cr3, pv_bits, bits_pa, 256, 128, 0xFF, 0x00).is_some() {
+			if let Some(chunks) = self.blank_surface_va(ram, cpu_cr3, pv_bits, bits_pa, 256, 128, 0xFF, 0x00) {
+				let mut off = 0usize;
+				for (chunk_pa, chunk_len) in chunks {
+					let and_len = 128usize.saturating_sub(off).min(chunk_len);
+					self.mono_mask_chunks.push((chunk_pa, chunk_len, and_len));
+					off += chunk_len;
+				}
 				count += 1;
 			}
 		}
@@ -8946,8 +9034,8 @@ mod tests {
 			write_u32(ram, base, 32);
 			write_u32(ram, base + 4, 64);
 			write_u32(ram, base + 8, 256);
-			write_u32(ram, base + 12, 0x0025_0000 + base as u32);
-			write_u32(ram, base + 16, 0x0025_0000 + base as u32);
+			write_u32(ram, base + 12, 0x0025_0000 + base as u32 + 0x54);
+			write_u32(ram, base + 16, 0x0025_0000 + base as u32 + 0x54);
 			write_u32(ram, base + 20, 4);
 			write_u32(ram, base + 24, 2);
 			write_u32(ram, base + 28, 1);
@@ -8966,7 +9054,7 @@ mod tests {
 		};
 
 		// 3 system monochrome cursors
-		let cur_bases = [0x1000usize, 0x1400, 0x1800];
+		let cur_bases = [0x1040usize, 0x1400, 0x1800];
 		let handles = [0x00bc_0414u32, 0x0068_0494, 0x0063_0494];
 		for (idx, (&bm_base, &h)) in cur_bases.iter().zip(handles.iter()).enumerate() {
 			write_bm64(&mut ram, bm_base, h, 0x0025_4f28, 0x3F, 0x40);
@@ -9004,7 +9092,7 @@ mod tests {
 		// Unrelated adjacent physical page 0x5000 must NOT be touched!
 		ram[0x5000..0x5100].fill(0xEE);
 
-		let sim_mask_base = 0x6000usize;
+		let sim_mask_base = 0x6040usize;
 		write_u32(&mut ram, sim_mask_base - 0x1c, 0x0089_0094);
 		write_u32(&mut ram, sim_mask_base - 0x08, 0); // hdev == 0
 		write_u32(&mut ram, sim_mask_base, 32);
@@ -9060,6 +9148,99 @@ mod tests {
 		assert!(ram[sim_mask_base + 0x54..sim_mask_base + 0x54 + 128].iter().all(|&x| x == 0x1F));
 		assert!(ram[sim_color_base + 0x54..0x5000].iter().all(|&x| x == 0xCC));
 		assert!(ram[sim_color_page1..sim_color_page1 + 0xAA4].iter().all(|&x| x == 0xDD));
+	}
+
+	#[test]
+	fn winnt35_cursor_suppressor_page_crossed_bmobj_and_reblank() {
+		let mut ram = vec![0u8; 128 * 1024];
+		let write_u32 = |ram: &mut [u8], pa: usize, val: u32| {
+			ram[pa..pa + 4].copy_from_slice(&val.to_le_bytes());
+		};
+		let pd_pa = 0x1_0000usize;
+		let pt_pa = 0x09000usize;
+		let prev_surf_page_pa = 0x05000usize; // VA 0x0025_7000 -> real hsurf at +0xFEC
+		let palette_page_pa = 0x0D000usize; // physically precedes 0x0E000, holds VGA palette
+		let app_bm_page_pa = 0x0E000usize; // VA 0x0025_8000 -> BMOBJ cx/cy at +0x008
+		let app_bm_va = 0x0025_8008u32;
+		let app_bits_va = app_bm_va + 0x54;
+		let app_handle = 0x0067_0494u32;
+
+		// Self-mapped NT 3.51 page directory.
+		write_u32(&mut ram, pd_pa + 0xC00, (pd_pa as u32) | 0x63);
+		write_u32(&mut ram, pd_pa + ((0x0025_7000u32 >> 22) as usize) * 4, (pt_pa as u32) | 0x67);
+		write_u32(&mut ram, pt_pa + (((0x0025_7000u32 >> 12) & 0x3FF) as usize) * 4, (prev_surf_page_pa as u32) | 0x67);
+		write_u32(&mut ram, pt_pa + (((0x0025_8000u32 >> 12) & 0x3FF) as usize) * 4, (app_bm_page_pa as u32) | 0x67);
+
+		let write_intra = |ram: &mut [u8], base: usize, hsurf: u32, and_fill: u8, xor_fill: u8| {
+			write_u32(ram, base - 0x1c, hsurf);
+			write_u32(ram, base - 0x08, 0x0025_4f08);
+			write_u32(ram, base, 32);
+			write_u32(ram, base + 4, 64);
+			write_u32(ram, base + 8, 256);
+			write_u32(ram, base + 12, 0x0025_0000 + base as u32 + 0x54);
+			write_u32(ram, base + 16, 0x0025_0000 + base as u32 + 0x54);
+			write_u32(ram, base + 20, 4);
+			write_u32(ram, base + 28, 1);
+			ram[base + 0x54..base + 0x54 + 128].fill(and_fill);
+			ram[base + 0x54 + 128..base + 0x54 + 256].fill(xor_fill);
+		};
+		let write_cur = |ram: &mut [u8], base: usize, lpname: u32, hbm: u32| {
+			write_u32(ram, base - 0x10, 3);
+			write_u32(ram, base - 0x0c, 1);
+			write_u32(ram, base - 0x08, lpname);
+			write_u32(ram, base, 32);
+			write_u32(ram, base + 4, 64);
+			write_u32(ram, base + 0x0c, hbm);
+			write_u32(ram, base + 0x10, 0);
+		};
+
+		write_intra(&mut ram, 0x1200, 0x00b3_0b94, 0x3F, 0x40);
+		write_cur(&mut ram, 0x3128, 32512, 0x00b3_0b94);
+		write_intra(&mut ram, 0x1600, 0x0062_0494, 0x1F, 0x60);
+		write_cur(&mut ram, 0x3228, 32514, 0x0062_0494);
+
+		// VGA palette tail at end of physically-preceding page 0x0D000.
+		write_u32(&mut ram, palette_page_pa + 0xFEC, 0x0000_0080);
+		write_u32(&mut ram, palette_page_pa + 0xFF8, 0x0080_8080);
+		write_u32(&mut ram, palette_page_pa + 0xFFC, 0x00C0_C0C0);
+		let orig_pal = ram[palette_page_pa + 0xFE8..palette_page_pa + 0x1000].to_vec();
+
+		// Real hsurf at VA 0x0025_7FEC -> PA 0x05FEC.
+		write_u32(&mut ram, prev_surf_page_pa + 0xFEC, app_handle);
+		write_u32(&mut ram, prev_surf_page_pa + 0xFFC, app_handle);
+		let app_base = app_bm_page_pa + 0x08;
+		write_u32(&mut ram, app_bm_page_pa, 0x0025_4f08);
+		write_u32(&mut ram, app_base, 32);
+		write_u32(&mut ram, app_base + 4, 64);
+		write_u32(&mut ram, app_base + 8, 256);
+		write_u32(&mut ram, app_base + 12, app_bits_va);
+		write_u32(&mut ram, app_base + 16, app_bits_va);
+		write_u32(&mut ram, app_base + 20, 4);
+		write_u32(&mut ram, app_base + 24, 2);
+		write_u32(&mut ram, app_base + 28, 1);
+		ram[app_base + 0x54..app_base + 0x54 + 128].fill(0x3F);
+		ram[app_base + 0x54 + 128..app_base + 0x54 + 256].fill(0x40);
+		let orig_app = ram[app_base + 0x54..app_base + 0x54 + 256].to_vec();
+		write_cur(&mut ram, 0x3328, 32650, app_handle);
+
+		let mut sup = WinNt35CursorSuppressor::default();
+		// Even with an Idle CR3 (0x12000), self-mapped PD discovery resolves csrss.exe.
+		assert_eq!(sup.sync(&mut ram, 0x12000, true), 3);
+		assert!(ram[app_base + 0x54..app_base + 0x54 + 128].iter().all(|&b| b == 0xFF));
+		assert!(ram[app_base + 0x54 + 128..app_base + 0x54 + 256].iter().all(|&b| b == 0x00));
+		assert_eq!(&ram[palette_page_pa + 0xFE8..palette_page_pa + 0x1000], &orig_pal[..]);
+
+		// Overwrite gets re-blanked on next sync().
+		ram[app_base + 0x54 + 4] = 0x1F;
+		ram[app_base + 0x54 + 128 + 4] = 0x70;
+		assert_eq!(sup.sync(&mut ram, 0x12000, true), 3);
+		assert_eq!(ram[app_base + 0x54 + 4], 0xFF);
+		assert_eq!(ram[app_base + 0x54 + 128 + 4], 0x00);
+
+		// Restore returns exact original bytes.
+		assert_eq!(sup.sync(&mut ram, 0x12000, false), 3);
+		assert_eq!(&ram[app_base + 0x54..app_base + 0x54 + 256], &orig_app[..]);
+		assert_eq!(&ram[palette_page_pa + 0xFE8..palette_page_pa + 0x1000], &orig_pal[..]);
 	}
 
 	#[test]

@@ -1245,8 +1245,8 @@ test('WinNt35CursorState decodes active cursor image, blanks system cursors and 
 		writeI32(ram, base, 32);
 		writeI32(ram, base + 4, 64);
 		writeI32(ram, base + 8, 256);
-		writeI32(ram, base + 12, 0x00250000 + base);
-		writeI32(ram, base + 16, 0x00250000 + base);
+		writeI32(ram, base + 12, 0x00250000 + base + 0x54);
+		writeI32(ram, base + 16, 0x00250000 + base + 0x54);
 		writeI32(ram, base + 20, 4);
 		writeI32(ram, base + 24, 2);
 		writeI32(ram, base + 28, 1);
@@ -1268,7 +1268,7 @@ test('WinNt35CursorState decodes active cursor image, blanks system cursors and 
 	const pdPa = 0x10000;
 	const ptPa = 0x9000;
 	const userPtPa = 0xb000;
-	const curBases = [0x1000, 0x1400, 0x1800];
+	const curBases = [0x1040, 0x1400, 0x1800];
 	const handles = [0x00bc0414, 0x00680494, 0x00630494];
 	const curVaBase = 0x00403000;
 
@@ -1318,7 +1318,7 @@ test('WinNt35CursorState decodes active cursor image, blanks system cursors and 
 	ram.fill(0xee, 0x5000, 0x5100); // unrelated adjacent page
 
 	// SimPointer psoMask
-	const simMaskBase = 0x6000;
+	const simMaskBase = 0x6040;
 	writeI32(ram, simMaskBase - 0x1c, 0x00890094);
 	writeI32(ram, simMaskBase - 0x08, 0);
 	writeI32(ram, simMaskBase, 32);
@@ -1400,4 +1400,123 @@ test('vibeDosWorkerEntry wires winnt35CursorState and passes machine.cpu to rest
 	assert.match(workerSrc, /this\.winnt35CursorState\.sync\(/);
 	assert.match(workerSrc, /this\.winnt35CursorState\.restore\(/);
 	assert.match(workerSrc, /this\.postWinNt35CursorImage\(\)/);
+});
+
+test('WinNt35CursorState discovers, blanks, re-blanks, and restores page-crossed BMOBJ (OCR_APPSTARTING over VGA palette)', async () => {
+	const { WinNt35CursorState } = await import('./core/guestCursorState.ts');
+	const ram = new Uint8Array(128 * 1024);
+
+	const pdPa = 0x10000;
+	const ptPa = 0x09000;
+	const userPtPa = 0x0b000;
+	const curPagePa = 0x03000;
+	const curVaBase = 0x00400000; // PDE 1 so it does not collide with 0x00257000/0x00258000 (PDE 0)
+	const prevSurfPagePa = 0x05000; // VA 0x00257000 -> holds real hsurf at 0x05fec
+	const appBmPagePa = 0x0e000; // VA 0x00258000 -> holds BMOBJ cx/cy at 0x0e008 (after unrelated VGA palette in 0x0d000)
+	const palettePagePa = 0x0d000; // physically precedes 0x0e000, contains VGA palette colors
+	const appBmVa = 0x00258008;
+	const appBitsVa = appBmVa + 0x54;
+	const appHandle = 0x00670494;
+
+	// Self-mapped NT 3.51 Page Directory
+	writeI32(ram, pdPa + 0xc00, pdPa | 0x63);
+	writeI32(ram, pdPa + (curVaBase >>> 22) * 4, userPtPa | 0x67);
+	writeI32(ram, userPtPa + ((curVaBase >>> 12) & 0x3ff) * 4, curPagePa | 0x67);
+	writeI32(ram, pdPa + (0x00257000 >>> 22) * 4, ptPa | 0x67);
+	writeI32(ram, ptPa + ((0x00257000 >>> 12) & 0x3ff) * 4, prevSurfPagePa | 0x67);
+	writeI32(ram, ptPa + ((0x00258000 >>> 12) & 0x3ff) * 4, appBmPagePa | 0x67);
+	writeI32(ram, ptPa + ((0x00251000 >>> 12) & 0x3ff) * 4, 0x01000 | 0x67);
+
+	const writeBm64Intra = (base, hsurf, andFill, xorFill) => {
+		writeI32(ram, base - 0x1c, hsurf);
+		writeI32(ram, base - 0x08, 0x00254f08);
+		writeI32(ram, base, 32);
+		writeI32(ram, base + 4, 64);
+		writeI32(ram, base + 8, 256);
+		writeI32(ram, base + 12, 0x00250000 + base + 0x54);
+		writeI32(ram, base + 16, 0x00250000 + base + 0x54);
+		writeI32(ram, base + 20, 4);
+		writeI32(ram, base + 28, 1);
+		ram.fill(andFill, base + 0x54, base + 0x54 + 128);
+		ram.fill(xorFill, base + 0x54 + 128, base + 0x54 + 256);
+	};
+	const writeCursorObj = (base, lpname, hbmMask) => {
+		writeI32(ram, base - 0x10, 3);
+		writeI32(ram, base - 0x0c, 1);
+		writeI32(ram, base - 0x08, lpname);
+		writeI32(ram, base, 32);
+		writeI32(ram, base + 4, 64);
+		writeI16(ram, base + 0x08, 0);
+		writeI16(ram, base + 0x0a, 0);
+		writeI32(ram, base + 0x0c, hbmMask);
+		writeI32(ram, base + 0x10, 0);
+	};
+
+	// Two ordinary intra-page system cursors (so matchedBits >= 3 once appstarting is found).
+	writeBm64Intra(0x1200, 0x00b30b94, 0x3f, 0x40);
+	writeCursorObj(curPagePa + 0x128, 32512, 0x00b30b94);
+	writeBm64Intra(0x1600, 0x00620494, 0x1f, 0x60);
+	writeCursorObj(curPagePa + 0x228, 32514, 0x00620494);
+
+	// Fill previous physical page tail with the exact VGA palette bytes seen in winnt35.vds.br.
+	writeI32(ram, palettePagePa + 0xfe4, 0x00808000);
+	writeI32(ram, palettePagePa + 0xfe8, 0x00000080);
+	writeI32(ram, palettePagePa + 0xfec, 0x00000080); // phys[0x0e008 - 0x1c] == 0x80 (NOT hsurf!)
+	writeI32(ram, palettePagePa + 0xff0, 0x00800080);
+	writeI32(ram, palettePagePa + 0xff4, 0x00008080);
+	writeI32(ram, palettePagePa + 0xff8, 0x00808080);
+	writeI32(ram, palettePagePa + 0xffc, 0x00c0c0c0);
+	const origPaletteTail = ram.slice(palettePagePa + 0xfe4, palettePagePa + 0x1000);
+
+	// Place the true hsurf in the virtually contiguous preceding page (VA 0x00257fec -> PA 0x05fec).
+	writeI32(ram, prevSurfPagePa + 0xfec, appHandle);
+	writeI32(ram, prevSurfPagePa + 0xffc, appHandle);
+	// Place BMOBJ cx=32, cy=64 at PA 0x0e008 (VA 0x00258008), crossing 4 KiB backwards for -0x1c.
+	const appBase = appBmPagePa + 0x08;
+	writeI32(ram, appBmPagePa + 0x00, 0x00254f08);
+	writeI32(ram, appBmPagePa + 0x04, 0x00254b50);
+	writeI32(ram, appBase + 0x00, 32);
+	writeI32(ram, appBase + 0x04, 64);
+	writeI32(ram, appBase + 0x08, 256);
+	writeI32(ram, appBase + 0x0c, appBitsVa);
+	writeI32(ram, appBase + 0x10, appBitsVa);
+	writeI32(ram, appBase + 0x14, 4);
+	writeI32(ram, appBase + 0x18, 2);
+	writeI32(ram, appBase + 0x1c, 1);
+	ram.fill(0x3f, appBase + 0x54, appBase + 0x54 + 128);
+	ram.fill(0x40, appBase + 0x54 + 128, appBase + 0x54 + 256);
+	const origAppBits = ram.slice(appBase + 0x54, appBase + 0x54 + 256);
+	writeCursorObj(curPagePa + 0x328, 32650, appHandle);
+
+	// gpcurLogCurrent/gpcurPhysCurrent points to OCR_APPSTARTING.
+	const appCurVa = curVaBase + 0x300;
+	writeI32(ram, 0x8000, appCurVa);
+	writeI32(ram, 0x8004, appCurVa);
+
+	const st = new WinNt35CursorState();
+	const count = st.sync(ram, 0x12000, true);
+	assert.equal(count, 3, 'all 3 cursors including page-crossed OCR_APPSTARTING must be blanked');
+	assert.equal(st.isSuppressed(), true);
+	// Authentic OCR_APPSTARTING image must be decoded and active.
+	const img = st.activeCursorImage();
+	assert.ok(img, 'should decode page-crossed OCR_APPSTARTING cursor image');
+	assert.equal(img.handle, appCurVa);
+	assert.equal(hasVisibleCursorPixels(img.rgba), true);
+	// Bits blanked (AND=0xFF, XOR=0x00), VGA palette untouched.
+	assert.ok(ram.subarray(appBase + 0x54, appBase + 0x54 + 128).every((x) => x === 0xff));
+	assert.ok(ram.subarray(appBase + 0x54 + 128, appBase + 0x54 + 256).every((x) => x === 0x00));
+	assert.deepEqual(ram.slice(palettePagePa + 0xfe4, palettePagePa + 0x1000), origPaletteTail);
+
+	// Re-blanking if overwritten during a subsequent sync().
+	ram[appBase + 0x54 + 4] = 0x1f;
+	ram[appBase + 0x54 + 128 + 4] = 0x70;
+	assert.equal(st.sync(ram, 0x12000, true), 3);
+	assert.equal(ram[appBase + 0x54 + 4], 0xff);
+	assert.equal(ram[appBase + 0x54 + 128 + 4], 0x00);
+
+	// Full restoration on restore()/sync(..., false).
+	assert.equal(st.sync(ram, 0x12000, false), 3);
+	assert.equal(st.isSuppressed(), false);
+	assert.deepEqual(ram.slice(appBase + 0x54, appBase + 0x54 + 256), origAppBits);
+	assert.deepEqual(ram.slice(palettePagePa + 0xfe4, palettePagePa + 0x1000), origPaletteTail);
 });

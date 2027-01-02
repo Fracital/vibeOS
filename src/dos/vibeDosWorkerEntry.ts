@@ -980,6 +980,7 @@ export class VibeDosDedicatedWorker {
 				}
 				this.machine?.setHostDomCursorActive(this.hostDomCursorActive);
 				this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
+				this.modernCursorState.setHostDomCursorActive(this.hostDomCursorActive);
 				return;
 			}
 
@@ -1359,6 +1360,7 @@ export class VibeDosDedicatedWorker {
 			this.guestWindowsAtMs = 0;
 			this.guestWindowsKey = '';
 			this.modernCursorState.reset();
+			this.modernCursorState.setHostDomCursorActive(this.hostDomCursorActive);
 			this.machine.setHostDomCursorActive(this.hostDomCursorActive);
 			this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
 			this.lastGuestMouseActive = false;
@@ -1378,7 +1380,6 @@ export class VibeDosDedicatedWorker {
 				this.lastMouseX = null;
 				this.lastMouseY = null;
 			}
-			this.maybeReportMouseStatus();
 			if (
 				this.hostDomCursorActive &&
 				restoredScreen.width > 0 &&
@@ -1405,6 +1406,7 @@ export class VibeDosDedicatedWorker {
 					this.needsCursorEraseNudge = false;
 				}
 			}
+			this.maybeReportMouseStatus();
 			this.lastAotIdleKey = '';
 			this.aotIdleWarmups = 0;
 			this.consecutiveImmediateSlices = 0;
@@ -1848,6 +1850,7 @@ export class VibeDosDedicatedWorker {
 			if (msg.stateBytes) this.win30DisplayResizer.onRestore(machine);
 			this.guestWindowsKey = '';
 			this.modernCursorState.reset();
+			this.modernCursorState.setHostDomCursorActive(this.hostDomCursorActive);
 			machine.setHostDomCursorActive(this.hostDomCursorActive);
 			this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
 			this.lastGuestMouseActive = false;
@@ -1857,6 +1860,30 @@ export class VibeDosDedicatedWorker {
 			this.lastGuestSoftwareCursor = false;
 			this.lastHwCursorRevision = -1;
 			this.resetCursorSprites();
+			// Initial boot from a saved state on Win7+ runs suppressImmediately on tick 0 so the
+			// guest software cursor is blanked and its host shape is emitted right away.
+			if (this.hostDomCursorActive && msg.stateBytes) {
+				const restoredScreen = machine.getScreenSize();
+				if (restoredScreen.width > 0 && restoredScreen.height > 0) {
+					const cx = Math.floor(restoredScreen.width / 2);
+					const cy = Math.floor(restoredScreen.height / 2);
+					const cr0 = machine.cpu.mmu.cr0;
+					const isModern =
+						machine.cpu.isLongMode64() ||
+						modernCursorSetFromDiskUrl(this.lastHdaRemote?.url) !== null;
+					if (isModern && (cr0 & 1) !== 0 && (cr0 & 0x80000000) !== 0) {
+						this.modernCursorState.suppressImmediately(machine.memory.ram, { x: cx, y: cy });
+						this.reportModernCursorShape(machine);
+						if (machine.usbTablet.isActive()) {
+							const nx = cx > 0 ? cx - 1 : Math.min(restoredScreen.width - 1, cx + 1);
+							machine.usbTablet.setAbsolutePosition(nx, cy, restoredScreen.width, restoredScreen.height, 0, 0);
+							this.lastMouseX = nx;
+							this.lastMouseY = cy;
+							this.needsCursorEraseNudge = false;
+						}
+					}
+				}
+			}
 			this.instructionCount = 0;
 			this.cpuUserMicros = 0;
 			this.cpuSysMicros = 0;

@@ -2448,6 +2448,7 @@ export class WinNt35CursorState {
 	private readonly savedBitmaps = new Map<number, Uint8Array>();
 	private readonly simMaskChunks: [number, number][] = [];
 	private readonly simColorChunks: [number, number][] = [];
+	private readonly monoMaskChunks: [number, number, number][] = [];
 	private csrssCr3 = 0;
 	private gpcurPairPa = -1;
 	private readonly cursorImages = new Map<number, Win16CursorImage>();
@@ -2462,6 +2463,7 @@ export class WinNt35CursorState {
 		this.savedBitmaps.clear();
 		this.simMaskChunks.length = 0;
 		this.simColorChunks.length = 0;
+		this.monoMaskChunks.length = 0;
 		this.csrssCr3 = 0;
 		this.gpcurPairPa = -1;
 		this.cursorImages.clear();
@@ -2501,6 +2503,7 @@ export class WinNt35CursorState {
 		this.savedBitmaps.clear();
 		this.simMaskChunks.length = 0;
 		this.simColorChunks.length = 0;
+		this.monoMaskChunks.length = 0;
 		this.csrssCr3 = 0;
 		this.gpcurPairPa = -1;
 		this.cursorImages.clear();
@@ -2554,6 +2557,51 @@ export class WinNt35CursorState {
 			}
 		}
 		return -1;
+	}
+
+	// Translates va through a 32-bit non-PAE NT Page Directory (cr3); returns -1 if unmapped.
+	private translateVaWithCr3(ram: Uint8Array, cr3: number, va: number): number {
+		if (cr3 === 0) return -1;
+		const pdPa = (cr3 & ~0xfff) >>> 0;
+		const pdeOff = pdPa + ((va >>> 22) << 2);
+		if (pdeOff < 0 || pdeOff + 4 > ram.length) return -1;
+		const pde = rd32(ram, pdeOff);
+		if ((pde & 1) === 0) return -1;
+		if ((pde & 0x80) !== 0) {
+			const pa = (((pde & ~0x3fffff) >>> 0) + (va & 0x3fffff)) >>> 0;
+			return pa + 4 <= ram.length ? pa : -1;
+		}
+		const ptPa = (pde & ~0xfff) >>> 0;
+		if (ptPa + 0x1000 > ram.length) return -1;
+		const pte = rd32(ram, ptPa + (((va >>> 12) & 0x3ff) << 2));
+		if ((pte & 1) === 0) return -1;
+		const pa = (((pte & ~0xfff) >>> 0) + (va & 0xfff)) >>> 0;
+		return pa + 4 <= ram.length ? pa : -1;
+	}
+
+	// Reads a BMOBJ header dword located `back` bytes before `fieldPa` (virtual `selfVa`).
+	// Fast-paths intra-page reads; when `fieldPa` sits near the start of a 4 KiB page and
+	// `fieldPa - back` crosses into the previous physical page (e.g. NT 3.51 OCR_APPSTARTING
+	// BMOBJ at VA 0x00258008 whose hsurf lives at VA 0x00257fec on a non-contiguous page),
+	// resolves `selfVa - back` through csrss.exe's page tables. Returns -1 when unmapped.
+	private readBmobjHeaderBack(
+		ram: Uint8Array,
+		u32: Uint32Array | null,
+		cpuCr3: number,
+		selfVa: number,
+		fieldPa: number,
+		back: number
+	): number {
+		if ((fieldPa & 0xfff) >= back && fieldPa >= back) {
+			const p = fieldPa - back;
+			return u32 ? u32[p >>> 2] : rd32(ram, p);
+		}
+		if (selfVa < back) return -1;
+		if (this.findPtForVaPaAnyNtCr3(ram, cpuCr3, selfVa, fieldPa) < 0) return -1;
+		const targetVa = (selfVa - back) >>> 0;
+		const targetPa = this.translateVaWithCr3(ram, this.csrssCr3, targetVa);
+		if (targetPa < 0 || (targetPa & 3) !== 0 || targetPa + 4 > ram.length) return -1;
+		return u32 ? u32[targetPa >>> 2] : rd32(ram, targetPa);
 	}
 
 	private readSurfaceVa(ram: Uint8Array, cpuCr3: number, va: number, pa: number, len: number): Uint8Array | null {
@@ -2714,6 +2762,27 @@ export class WinNt35CursorState {
 					if (dirty) ram.fill(0x00, chunkPa, chunkPa + chunkLen);
 				}
 			}
+			for (const [chunkPa, chunkLen, andLen] of this.monoMaskChunks) {
+				if (chunkPa + chunkLen <= ram.length) {
+					const aEnd = Math.min(andLen, chunkLen);
+					let dirtyAnd = false;
+					for (let k = 0; k < aEnd; k++) {
+						if (ram[chunkPa + k] !== 0xff) {
+							dirtyAnd = true;
+							break;
+						}
+					}
+					if (dirtyAnd) ram.fill(0xff, chunkPa, chunkPa + aEnd);
+					let dirtyXor = false;
+					for (let k = aEnd; k < chunkLen; k++) {
+						if (ram[chunkPa + k] !== 0x00) {
+							dirtyXor = true;
+							break;
+						}
+					}
+					if (dirtyXor) ram.fill(0x00, chunkPa + aEnd, chunkPa + chunkLen);
+				}
+			}
 			this.refreshActiveCursor(ram);
 			return this.savedBitmaps.size;
 		}
@@ -2772,8 +2841,9 @@ export class WinNt35CursorState {
 					const lDelta = u32 ? u32[(i + 20) >>> 2] : rd32(ram, i + 20);
 					const iFmt = u32 ? u32[(i + 28) >>> 2] : rd32(ram, i + 28);
 					if (lDelta === 4 && iFmt === 1 && pvBits !== 0 && pvBits === pvScan0) {
-						const hsurf = u32 ? u32[(i - 0x1c) >>> 2] : rd32(ram, i - 0x1c);
-						if (hsurf !== 0) {
+						const selfVa = pvBits >= 0x54 ? ((pvBits - 0x54) >>> 0) : 0;
+						const hsurf = this.readBmobjHeaderBack(ram, u32, cr3, selfVa, i, 0x1c);
+						if (hsurf > 0) {
 							let list = bm64ByHandle.get(hsurf);
 							if (!list) {
 								list = [];
@@ -2811,14 +2881,17 @@ export class WinNt35CursorState {
 					const pvScan0 = u32 ? u32[(i + 16) >>> 2] : rd32(ram, i + 16);
 					const lDelta = u32 ? u32[(i + 20) >>> 2] : rd32(ram, i + 20);
 					const iFmt = u32 ? u32[(i + 28) >>> 2] : rd32(ram, i + 28);
-					const hdev = u32 ? u32[(i - 0x08) >>> 2] : rd32(ram, i - 0x08);
-					if (hdev === 0 && pvBits !== 0 && pvBits === pvScan0 && lDelta > 0 && lDelta * 32 === cj) {
-						const hsurf = u32 ? u32[(i - 0x1c) >>> 2] : rd32(ram, i - 0x1c);
-						if (hsurf !== 0) {
-							if (cj === 128 && lDelta === 4 && iFmt === 1) {
-								simMasks.push([hsurf, pvBits, i + 0x54]);
-							} else if (iFmt >= 1 && iFmt <= 6) {
-								simColors.push([hsurf, pvBits, i + 0x54, cj]);
+					if (pvBits !== 0 && pvBits === pvScan0 && lDelta > 0 && lDelta * 32 === cj) {
+						const selfVa = pvBits >= 0x54 ? ((pvBits - 0x54) >>> 0) : 0;
+						const hdev = this.readBmobjHeaderBack(ram, u32, cr3, selfVa, i, 0x08);
+						if (hdev === 0) {
+							const hsurf = this.readBmobjHeaderBack(ram, u32, cr3, selfVa, i, 0x1c);
+							if (hsurf > 0) {
+								if (cj === 128 && lDelta === 4 && iFmt === 1) {
+									simMasks.push([hsurf, pvBits, i + 0x54]);
+								} else if (iFmt >= 1 && iFmt <= 6) {
+									simColors.push([hsurf, pvBits, i + 0x54, cj]);
+								}
 							}
 						}
 					}
@@ -2894,8 +2967,16 @@ export class WinNt35CursorState {
 		}
 
 		let count = 0;
+		this.monoMaskChunks.length = 0;
 		for (const [pvBits, bitsPa] of matchedBits) {
-			if (this.blankSurfaceVa(ram, cr3, pvBits, bitsPa, 256, 128, 0xff, 0x00)) {
+			const chunks = this.blankSurfaceVa(ram, cr3, pvBits, bitsPa, 256, 128, 0xff, 0x00);
+			if (chunks) {
+				let off = 0;
+				for (const [chunkPa, chunkLen] of chunks) {
+					const andLen = Math.max(0, Math.min(chunkLen, 128 - off));
+					this.monoMaskChunks.push([chunkPa, chunkLen, andLen]);
+					off += chunkLen;
+				}
 				count++;
 			}
 		}
