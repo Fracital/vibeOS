@@ -71,7 +71,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		osFamily: 'win10',
 		osLabel: 'Windows 10 LTSC Tiny10 (32-bit)',
 		description:
-			'Tiny 10 x86 (Windows 10 Enterprise LTSC 2019) clean 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
+			'Tiny 10 x86 (Windows 10 Enterprise LTSC 2021, build 19044) clean 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
 		engine: 'vibedos',
 		cpuCount: 4,
 		memoryMb: 2047,
