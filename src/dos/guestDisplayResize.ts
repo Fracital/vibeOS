@@ -31,7 +31,6 @@ const DISP_CHANGE_BADMODE = -2;
 const DISP_CHANGE_BADPARAM = -5;
 
 const WM_DISPLAYCHANGE = 0x007E;
-const WM_THEMECHANGED = 0x031A;
 const LVM_ARRANGE = 0x1016;
 
 const GW_CHILD = 5;
@@ -223,18 +222,14 @@ const enum ShellStep {
 	CheckFgZoomed = 22,
 	PosFg = 23,
 	RedrawAllDesktop = 24,
-	NotifyTrayTheme = 25,
-	FindTrayNotify = 26,
-	NotifyTrayNotifyTheme = 27,
-	RedrawTrayNotify = 28,
-	FindTrayClock = 29,
-	NotifyTrayClockTheme = 30,
-	RedrawTrayClock = 31,
-	FindReBar = 32,
-	NotifyReBarTheme = 33,
-	RedrawReBar = 34,
-	RedrawTray = 35,
-	Done = 36,
+	FindTrayNotify = 25,
+	RedrawTrayNotify = 26,
+	FindTrayClock = 27,
+	RedrawTrayClock = 28,
+	FindReBar = 29,
+	RedrawReBar = 30,
+	RedrawTray = 31,
+	Done = 32,
 }
 
 interface ShellRealignState {
@@ -251,6 +246,11 @@ interface ShellRealignState {
 	hwndWorker: number;
 	hwndFg: number;
 	tbH: number;
+	tbLeft: number;
+	tbTop: number;
+	tbRight: number;
+	tbBottom: number;
+	tbVisH: number;
 	step: ShellStep;
 }
 
@@ -1976,9 +1976,10 @@ export class GuestDisplayResizer {
 						st.step = ShellStep.ArrangeListView;
 						continue;
 					}
+					const visH = Math.max(24, Math.min(64, st.tbVisH > 0 ? st.tbVisH : st.tbH));
 					const workH =
 						st.hwndTray !== 0
-							? Math.max(0, st.actualH - Math.max(24, Math.min(64, st.tbH)))
+							? Math.max(0, st.actualH - visH)
 							: st.actualH;
 					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
 						st.hwndListView,
@@ -2035,9 +2036,10 @@ export class GuestDisplayResizer {
 						st.step = st.hwndTray !== 0 ? ShellStep.PosTray : ShellStep.FindProgman;
 						continue;
 					}
+					const visH = Math.max(24, Math.min(64, st.tbVisH > 0 ? st.tbVisH : st.tbH));
 					const workH =
 						st.hwndTray !== 0
-							? Math.max(0, st.actualH - Math.max(24, Math.min(64, st.tbH)))
+							? Math.max(0, st.actualH - visH)
 							: st.actualH;
 					const rect = new Uint8Array(16);
 					wr32(rect, 0, 0);
@@ -2061,19 +2063,37 @@ export class GuestDisplayResizer {
 						continue;
 					}
 					const tbH = Math.max(24, Math.min(64, st.tbH));
-					const tbY = Math.max(0, st.actualH - tbH);
+					const prevW = saved.prevXres;
+					const prevH = saved.prevYres;
+					// Preserve Shell_TrayWnd's off-screen WS_THICKFRAME overhang so the classic
+					// sizing border never appears on screen and Start stays flush at x=0.
+					const overL = st.tbLeft < 0 && st.tbLeft >= -8 ? -st.tbLeft : 0;
+					const overR =
+						st.actualW > 0 && st.tbRight > st.actualW && st.tbRight - st.actualW <= 8
+							? st.tbRight - st.actualW
+							: prevW > 0 && st.tbRight > prevW && st.tbRight - prevW <= 8
+								? st.tbRight - prevW
+								: 0;
+					const overB =
+						st.actualH > 0 && st.tbBottom > st.actualH && st.tbBottom - st.actualH <= 8
+							? st.tbBottom - st.actualH
+							: prevH > 0 && st.tbBottom > prevH && st.tbBottom - prevH <= 8
+								? st.tbBottom - prevH
+								: 0;
+					const tbX = (-overL) >>> 0;
+					const tbW = st.actualW + overL + overR;
+					const tbY = Math.max(0, st.actualH + overB - tbH);
 					// On XP, discard stale cached bits (SWP_NOCOPYBITS) and drop SWP_NOREDRAW so
-					// Shell_TrayWnd (x=99..103) and TrayNotifyWnd (x=W-95..W-1) repaint instead of
-					// preserving 0x000000 pixels left by ChangeDisplaySettingsW.
+					// Shell_TrayWnd and TrayNotifyWnd repaint instead of keeping stale pixels.
 					const swpTray = isXp
 						? SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOCOPYBITS | SWP_ASYNCWINDOWPOS
 						: SWP_NOACTIVATE | SWP_NOREDRAW | SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS;
 					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
 						st.hwndTray,
 						HWND_TOPMOST,
-						0,
+						tbX,
 						tbY,
-						st.actualW,
+						tbW,
 						tbH,
 						swpTray,
 					]);
@@ -2136,7 +2156,8 @@ export class GuestDisplayResizer {
 				case ShellStep.CheckFgZoomed:
 					return this.dispatchWin32Call(cpu, machine, saved, shell.isZoomedVa, [st.hwndFg]);
 				case ShellStep.PosFg: {
-					const workH = Math.max(0, st.actualH - st.tbH);
+					const visH = Math.max(24, Math.min(64, st.tbVisH > 0 ? st.tbVisH : st.tbH));
+					const workH = Math.max(0, st.actualH - visH);
 					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
 						st.hwndFg,
 						0,
@@ -2149,7 +2170,7 @@ export class GuestDisplayResizer {
 				}
 				case ShellStep.RedrawAllDesktop:
 					if (shell.redrawWindowVa === 0) {
-						st.step = ShellStep.NotifyTrayTheme;
+						st.step = isXp && st.hwndTray !== 0 ? ShellStep.FindTrayNotify : ShellStep.RedrawTray;
 						continue;
 					}
 					return this.dispatchWin32Call(cpu, machine, saved, shell.redrawWindowVa, [
@@ -2158,21 +2179,10 @@ export class GuestDisplayResizer {
 						0,
 						rdwShell,
 					]);
-				case ShellStep.NotifyTrayTheme:
-					// XP Shell_TrayWnd (x=99..103) and TrayNotifyWnd (x=W-95..W-1) turn pure black
-					// after ChangeDisplaySettingsW while Start and ReBarWindow32 repaint cleanly.
-					// Post non-blocking WM_THEMECHANGED so uxtheme recreates Luna taskbar surfaces.
-					if (!isXp || st.hwndTray === 0 || shell.postMsgVa === 0) {
-						st.step = isXp && st.hwndTray !== 0 ? ShellStep.FindTrayNotify : ShellStep.RedrawTray;
-						continue;
-					}
-					return this.dispatchWin32Call(cpu, machine, saved, shell.postMsgVa, [
-						st.hwndTray,
-						WM_THEMECHANGED,
-						0,
-						0,
-					]);
 				case ShellStep.FindTrayNotify:
+					// Do not post synthetic WM_THEMECHANGED on XP: it causes CTray, ReBarWindow32,
+					// TrayNotifyWnd, and TrayClockWClass to tear down their Luna theme handles and
+					// erase to COLOR_3DFACE (#ECE9D8) beige with classic black text.
 					if (!isXp || st.hwndTray === 0 || shell.findWindowExVa === 0) {
 						st.step = ShellStep.RedrawTray;
 						continue;
@@ -2185,17 +2195,6 @@ export class GuestDisplayResizer {
 						st.hwndTray,
 						0,
 						strVa,
-						0,
-					]);
-				case ShellStep.NotifyTrayNotifyTheme:
-					if (st.hwndTrayNotify === 0 || shell.postMsgVa === 0) {
-						st.step = ShellStep.RedrawTrayNotify;
-						continue;
-					}
-					return this.dispatchWin32Call(cpu, machine, saved, shell.postMsgVa, [
-						st.hwndTrayNotify,
-						WM_THEMECHANGED,
-						0,
 						0,
 					]);
 				case ShellStep.RedrawTrayNotify:
@@ -2224,17 +2223,6 @@ export class GuestDisplayResizer {
 						strVa,
 						0,
 					]);
-				case ShellStep.NotifyTrayClockTheme:
-					if (st.hwndTrayClock === 0 || shell.postMsgVa === 0) {
-						st.step = ShellStep.RedrawTrayClock;
-						continue;
-					}
-					return this.dispatchWin32Call(cpu, machine, saved, shell.postMsgVa, [
-						st.hwndTrayClock,
-						WM_THEMECHANGED,
-						0,
-						0,
-					]);
 				case ShellStep.RedrawTrayClock:
 					if (st.hwndTrayClock === 0 || shell.redrawWindowVa === 0) {
 						st.step = ShellStep.FindReBar;
@@ -2259,17 +2247,6 @@ export class GuestDisplayResizer {
 						st.hwndTray,
 						0,
 						strVa,
-						0,
-					]);
-				case ShellStep.NotifyReBarTheme:
-					if (st.hwndReBar === 0 || shell.postMsgVa === 0) {
-						st.step = ShellStep.RedrawReBar;
-						continue;
-					}
-					return this.dispatchWin32Call(cpu, machine, saved, shell.postMsgVa, [
-						st.hwndReBar,
-						WM_THEMECHANGED,
-						0,
 						0,
 					]);
 				case ShellStep.RedrawReBar:
@@ -2365,6 +2342,11 @@ export class GuestDisplayResizer {
 							hwndWorker: 0,
 							hwndFg: 0,
 							tbH: 0,
+							tbLeft: 0,
+							tbTop: 0,
+							tbRight: 0,
+							tbBottom: 0,
+							tbVisH: 0,
 							step: ShellStep.ResolveSetWindowPos,
 						};
 						if (
@@ -2460,7 +2442,13 @@ export class GuestDisplayResizer {
 				break;
 			case ShellStep.FindProgman:
 				st.hwndProgman = retVal;
-				st.step = retVal !== 0 ? ShellStep.PosProgman : ShellStep.FindWorkerW;
+				// Match Rust: on Explorer shells (hwndTray !== 0), skip PosProgman so Progman
+				// is not force-resized with SWP_NOREDRAW/SWP_ASYNCWINDOWPOS.
+				st.step = retVal === 0
+					? ShellStep.FindWorkerW
+					: st.hwndTray !== 0
+						? ShellStep.NotifyProgman
+						: ShellStep.PosProgman;
 				break;
 			case ShellStep.PosProgman:
 				st.step = ShellStep.NotifyProgman;
@@ -2495,12 +2483,28 @@ export class GuestDisplayResizer {
 				const rectBuf = new Uint8Array(16);
 				const pg = cpuPaging(cpu);
 				if (retBool && readGuestVirt(machine.memory.ram, pg, rectVa, rectBuf)) {
+					const left = rd32(rectBuf, 0) | 0;
 					const top = rd32(rectBuf, 4) | 0;
+					const right = rd32(rectBuf, 8) | 0;
 					const bottom = rd32(rectBuf, 12) | 0;
 					const rawH = bottom - top;
+					const prevH = saved.prevYres;
+					const actualH = st.actualH;
+					const overB =
+						actualH > 0 && bottom > actualH && bottom - actualH <= 8
+							? bottom - actualH
+							: prevH > 0 && bottom > prevH && bottom - prevH <= 8
+								? bottom - prevH
+								: 0;
+					st.tbLeft = left;
+					st.tbTop = top;
+					st.tbRight = right;
+					st.tbBottom = bottom;
 					st.tbH = rawH > 0 ? Math.max(24, Math.min(64, rawH)) : 30;
+					st.tbVisH = rawH > 0 ? Math.max(24, Math.min(64, rawH - overB)) : st.tbH;
 				} else {
 					st.tbH = 30;
+					st.tbVisH = 30;
 				}
 				st.step = ShellStep.SetWorkArea;
 				break;
@@ -2553,37 +2557,25 @@ export class GuestDisplayResizer {
 				st.step = ShellStep.RedrawAllDesktop;
 				break;
 			case ShellStep.RedrawAllDesktop:
-				st.step = ShellStep.NotifyTrayTheme;
-				break;
-			case ShellStep.NotifyTrayTheme:
 				st.step = ShellStep.FindTrayNotify;
 				break;
 			case ShellStep.FindTrayNotify:
 				st.hwndTrayNotify = retVal;
-				st.step = retVal !== 0 ? ShellStep.NotifyTrayNotifyTheme : ShellStep.FindReBar;
-				break;
-			case ShellStep.NotifyTrayNotifyTheme:
-				st.step = ShellStep.RedrawTrayNotify;
+				st.step = retVal !== 0 ? ShellStep.RedrawTrayNotify : ShellStep.FindReBar;
 				break;
 			case ShellStep.RedrawTrayNotify:
 				st.step = ShellStep.FindTrayClock;
 				break;
 			case ShellStep.FindTrayClock:
 				st.hwndTrayClock = retVal;
-				st.step = retVal !== 0 ? ShellStep.NotifyTrayClockTheme : ShellStep.FindReBar;
-				break;
-			case ShellStep.NotifyTrayClockTheme:
-				st.step = ShellStep.RedrawTrayClock;
+				st.step = retVal !== 0 ? ShellStep.RedrawTrayClock : ShellStep.FindReBar;
 				break;
 			case ShellStep.RedrawTrayClock:
 				st.step = ShellStep.FindReBar;
 				break;
 			case ShellStep.FindReBar:
 				st.hwndReBar = retVal;
-				st.step = retVal !== 0 ? ShellStep.NotifyReBarTheme : ShellStep.RedrawTray;
-				break;
-			case ShellStep.NotifyReBarTheme:
-				st.step = ShellStep.RedrawReBar;
+				st.step = retVal !== 0 ? ShellStep.RedrawReBar : ShellStep.RedrawTray;
 				break;
 			case ShellStep.RedrawReBar:
 				st.step = ShellStep.RedrawTray;

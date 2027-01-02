@@ -198,6 +198,14 @@
 - Symptom: `rsync: [Receiver] mkdir "/var/www/vibeos/vibedos-wasm" failed: No such file or directory (2)` (exit code 11).
 - Root cause: guessed `/var/www/vibeos/vibedos-wasm/` instead of reading `/etc/holywisp/sites-available/vibeos.conf` first.
 - Fix or rule: the live edge webroot for `vibeos.fracit.al` is `/var/cache/holywisp/vibeos/current/` (so WASMs live at `/var/cache/holywisp/vibeos/current/vibedos-wasm/`).
+
+## 2027-01-02 - Passed `tiny11` preset name instead of cached `.vds` path
+- Date: 2027-01-02
+- What went wrong: Ran `vibebox run ... tiny11` instead of `/home/dev/.cache/vibebox/states/tiny11-482731584-1798865956942876125.vds`.
+- Symptom: `vibebox` sat for >75s downloading `https://pages.eli.gift/vibedos/states/tiny11.vds.br` (482.7 MB) via curl even though the unpacked `.vds` + `.ram` were already cached in `~/.cache/vibebox/states/`.
+- Root cause: Didn't pass the cached `.vds` path directly (preset `tiny11` resolves to remote `stateImageUrl`).
+- Fix or rule: Kill task-18, remove the `.tmp` download, and pass `/home/dev/.cache/vibebox/states/tiny11-482731584-1798865956942876125.vds` directly to `vibebox run`.
+- Prevention: Always pass the cached `.vds` file path when running remote presets repeatedly.
 - Prevention: check `/etc/holywisp/sites-available/vibeos.conf` or use `/var/cache/holywisp/vibeos/current/vibedos-wasm/` directly.
 
 ## 2026-12-28 - tiny81-bmide-fix parked without posting [done]
@@ -427,6 +435,8 @@
 
 - 2027-01-02 | Killed silent/looping `qa-w5-live` seat (`#300`) | Symptom: 680s elapsed/900s, silent 375s (>180s maxSilentMs since `#298` at 02:37:46 UTC), 4 failing retry attempts on `qa_w5_live.mjs winnt35,winme` (hits `maxRetryLoopCount=4`: load-fail 02:35:14, run 02:37, launch-fail 02:42:31/02:42:35, run #4 pid 1052586/1052605 on `slot-2`). Root cause: worker kept retrying live launch/load failures without reporting exact errors. Fix: coordinator killed `qa-w5-live` and replaced with `qa-w5-live-v2` (`#301`). Prevention: cap to 1 Chrome run per edition, 0 retry loops, and report exact error immediately on load/launch failure.
 
+- 2027-01-02 | Killed overdue `fix-winxp-taskbar` seat (`#520`) | Symptom: 1531s elapsed (>900s maxElapsedMs), silent 200s (>180s maxSilentMs since `#516` at 05:42:03 UTC), read pointer stuck at `#485` (missed `#514` and `#519` stop orders). Root cause: worker kept investigating Legacy mid-paint icons after both Rust and Legacy taskbar checks already passed visually (`#511`/`#516`). Fix: coordinator killed `fix-winxp-taskbar` and rescued/validated the diff directly. Prevention: instruct workers to call `read_board` before starting any extra diagnostic pass and stop immediately once requested visual checks pass.
+
 - 2027-01-02 | Killed looping `qa-w5-live` seat (`#300`) | Symptom: 680s elapsed, 375s silent (>180s maxSilentMs), 4 failing retries on `qa_w5_live.mjs` (`maxRetryLoopCount=4`). Root cause: retried live launch selector without reporting exact failure after attempt 2. Fix: killed `qa-w5-live`, cleaned pids 1052586/1052605 and `slot-2`, inspected saved PNGs. Prevention: cap QA scripts to 1-2 tries and report exact failure immediately instead of retrying.
 
 ## 2027-01-02 - Symlink path silently skipped `tooling/build-snapshot-manifest.mjs`
@@ -435,3 +445,5 @@
 - Symptom: Exit code 0 with empty stdout and stale `manifest.json` entry (`8de4e5caf29c` instead of `55d9cd7f1e6d`).
 - Root cause: `/home/user/src/vibeos` resolves to `/home/dev/src/vibeOS`, so `resolve(process.argv[1]) === fileURLToPath(import.meta.url)` returned false.
 - Fix or rule: Always run `node tooling/build-snapshot-manifest.mjs` from the workspace root and verify stdout plus the updated hash in `public/vibedos-states/manifest.json`.
+
+- 2027-01-02 | Killed overdue `fix-winxp-taskbar` seat (`#520`) | Symptom: 1531s elapsed (>900s `maxElapsedMs`), 200s silent since `#516` (>180s `maxSilentMs`), read pointer stuck at `#485` (missed `#514` and `#519` stop orders), no active cargo/vibebox procs. Root cause: worker continued probing Legacy mid-paint icons after Rust and Legacy Luna taskbar fixes already passed visually. Fix: rescued `display_resize.rs` + `guestDisplayResize.ts` patch (`+194/-173`) and verified PNGs before killing seat. Prevention: instruct resize workers to commit immediately once target PNGs pass instead of opening secondary investigations.

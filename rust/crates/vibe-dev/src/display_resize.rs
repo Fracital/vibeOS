@@ -43,7 +43,6 @@ const DISP_CHANGE_BADMODE: i32 = -2;
 const DISP_CHANGE_BADPARAM: i32 = -5;
 
 const WM_DISPLAYCHANGE: u64 = 0x007E;
-const WM_THEMECHANGED: u64 = 0x031A;
 const LVM_ARRANGE: u64 = 0x1016;
 const SPI_SETWORKAREA: u64 = 0x002F;
 
@@ -328,15 +327,11 @@ enum ShellStep {
 	ClearWallpaper,
 	RestoreWallpaper,
 	RedrawAfterWallpaper,
-	NotifyTrayTheme,
 	FindTrayNotify,
-	NotifyTrayNotifyTheme,
 	RedrawTrayNotify,
 	FindTrayClock,
-	NotifyTrayClockTheme,
 	RedrawTrayClock,
 	FindReBar,
-	NotifyReBarTheme,
 	RedrawReBar,
 	RedrawTray,
 	Done,
@@ -357,6 +352,11 @@ struct ShellRealignState {
 	hwnd_worker: u64,
 	hwnd_fg: u64,
 	tb_h: u32,
+	tb_left: i32,
+	tb_top: i32,
+	tb_right: i32,
+	tb_bottom: i32,
+	tb_vis_h: u32,
 	step: ShellStep,
 }
 
@@ -1756,6 +1756,11 @@ impl DisplayResizer {
 								hwnd_worker: 0,
 								hwnd_fg: 0,
 								tb_h: 0,
+								tb_left: 0,
+								tb_top: 0,
+								tb_right: 0,
+								tb_bottom: 0,
+								tb_vis_h: 0,
 								step: ShellStep::ResolveSetWindowPos,
 							});
 							if dispatch_shell_step(cpu, hw, &mut saved, user32_base, gpa_va, &shell, &mut self.saved_wallpaper) {
@@ -1891,14 +1896,37 @@ impl DisplayResizer {
 					}
 					ShellStep::RectTray => {
 						let mut rect_buf = [0u8; 16];
-						state.tb_h = if ret_bool && read_guest_virt(cpu, &hw.ram, rect_va, &mut rect_buf) {
+						if ret_bool && read_guest_virt(cpu, &hw.ram, rect_va, &mut rect_buf) {
+							let left = i32::from_le_bytes(rect_buf[0..4].try_into().unwrap());
 							let top = i32::from_le_bytes(rect_buf[4..8].try_into().unwrap());
+							let right = i32::from_le_bytes(rect_buf[8..12].try_into().unwrap());
 							let bottom = i32::from_le_bytes(rect_buf[12..16].try_into().unwrap());
-							let raw_h = bottom.saturating_sub(top);
-							if raw_h > 0 { (raw_h as u32).clamp(24, 64) } else { 30 }
+							let (_, _, _, tb_h, tb_vis_h) = tray_rect_geometry(
+								left,
+								top,
+								right,
+								bottom,
+								saved.prev_xres,
+								saved.prev_yres,
+								state.actual_w,
+								state.actual_h,
+							);
+							state.tb_left = left;
+							state.tb_top = top;
+							state.tb_right = right;
+							state.tb_bottom = bottom;
+							state.tb_h = tb_h;
+							state.tb_vis_h = tb_vis_h;
+							if resize_log_enabled() {
+								eprintln!(
+									"[display-resize] RectTray=({left},{top},{right},{bottom}) prev={}x{} tb_h={} tb_vis_h={}",
+									saved.prev_xres, saved.prev_yres, state.tb_h, state.tb_vis_h
+								);
+							}
 						} else {
-							30
-						};
+							state.tb_h = 30;
+							state.tb_vis_h = 30;
+						}
 						state.step = ShellStep::SetWorkArea;
 					}
 					ShellStep::SetWorkArea => {
@@ -2027,37 +2055,25 @@ impl DisplayResizer {
 						state.step = ShellStep::RedrawAfterWallpaper;
 					}
 					ShellStep::RedrawAfterWallpaper => {
-						state.step = ShellStep::NotifyTrayTheme;
-					}
-					ShellStep::NotifyTrayTheme => {
 						state.step = ShellStep::FindTrayNotify;
 					}
 					ShellStep::FindTrayNotify => {
 						state.hwnd_tray_notify = ret_val;
-						state.step = if ret_val != 0 { ShellStep::NotifyTrayNotifyTheme } else { ShellStep::FindReBar };
-					}
-					ShellStep::NotifyTrayNotifyTheme => {
-						state.step = ShellStep::RedrawTrayNotify;
+						state.step = if ret_val != 0 { ShellStep::RedrawTrayNotify } else { ShellStep::FindReBar };
 					}
 					ShellStep::RedrawTrayNotify => {
 						state.step = ShellStep::FindTrayClock;
 					}
 					ShellStep::FindTrayClock => {
 						state.hwnd_tray_clock = ret_val;
-						state.step = if ret_val != 0 { ShellStep::NotifyTrayClockTheme } else { ShellStep::FindReBar };
-					}
-					ShellStep::NotifyTrayClockTheme => {
-						state.step = ShellStep::RedrawTrayClock;
+						state.step = if ret_val != 0 { ShellStep::RedrawTrayClock } else { ShellStep::FindReBar };
 					}
 					ShellStep::RedrawTrayClock => {
 						state.step = ShellStep::FindReBar;
 					}
 					ShellStep::FindReBar => {
 						state.hwnd_rebar = ret_val;
-						state.step = if ret_val != 0 { ShellStep::NotifyReBarTheme } else { ShellStep::RedrawTray };
-					}
-					ShellStep::NotifyReBarTheme => {
-						state.step = ShellStep::RedrawReBar;
+						state.step = if ret_val != 0 { ShellStep::RedrawReBar } else { ShellStep::RedrawTray };
 					}
 					ShellStep::RedrawReBar => {
 						state.step = ShellStep::RedrawTray;
@@ -2465,11 +2481,8 @@ fn dispatch_shell_step(
 					st.step = if st.hwnd_tray != 0 { ShellStep::PosTray } else { ShellStep::FindProgman };
 					continue;
 				}
-				let work_h = if st.hwnd_tray != 0 {
-					h.saturating_sub(st.tb_h.clamp(24, 64) as u64)
-				} else {
-					h
-				};
+				let vis_h = if st.tb_vis_h > 0 { st.tb_vis_h } else { st.tb_h }.clamp(24, 64) as u64;
+				let work_h = if st.hwnd_tray != 0 { h.saturating_sub(vis_h) } else { h };
 				let mut rect = [0u8; 16];
 				rect[0..4].copy_from_slice(&0i32.to_le_bytes());
 				rect[4..8].copy_from_slice(&0i32.to_le_bytes());
@@ -2510,13 +2523,20 @@ fn dispatch_shell_step(
 					st.step = ShellStep::FindProgman;
 					continue;
 				}
-				let tb_h = st.tb_h.clamp(24, 64) as u64;
-				let tb_y = h.saturating_sub(tb_h);
+				let (tb_x, tb_y, tb_w, tb_h, _) = tray_rect_geometry(
+					st.tb_left,
+					st.tb_top,
+					st.tb_right,
+					st.tb_bottom,
+					saved.prev_xres,
+					saved.prev_yres,
+					st.actual_w,
+					st.actual_h,
+				);
 				let hwnd = st.hwnd_tray;
 				let is_xp = !saved.is_64bit && matches!(user32_base, 0x7E41_0000 | 0x77D4_0000);
 				// On XP, discard stale cached bits (SWP_NOCOPYBITS) and drop SWP_NOREDRAW so
-				// Shell_TrayWnd (x=99..103) and TrayNotifyWnd (x=W-95..W-1) repaint instead of
-				// preserving 0x000000 pixels left by ChangeDisplaySettingsW.
+				// Shell_TrayWnd and TrayNotifyWnd repaint instead of keeping stale pixels.
 				let swp_tray = if is_xp {
 					SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOCOPYBITS | SWP_ASYNCWINDOWPOS
 				} else {
@@ -2527,7 +2547,7 @@ fn dispatch_shell_step(
 					hw,
 					saved,
 					shell.set_window_pos_va,
-					&[hwnd, HWND_TOPMOST, 0, tb_y, w, tb_h, swp_tray],
+					&[hwnd, HWND_TOPMOST, tb_x, tb_y, tb_w, tb_h as u64, swp_tray],
 				);
 			}
 			ShellStep::FindProgman => {
@@ -2607,11 +2627,8 @@ fn dispatch_shell_step(
 					st.step = ShellStep::ArrangeListView;
 					continue;
 				}
-				let work_h = if st.hwnd_tray != 0 {
-					h.saturating_sub(st.tb_h.clamp(24, 64) as u64)
-				} else {
-					h
-				};
+				let vis_h = if st.tb_vis_h > 0 { st.tb_vis_h } else { st.tb_h }.clamp(24, 64) as u64;
+				let work_h = if st.hwnd_tray != 0 { h.saturating_sub(vis_h) } else { h };
 				let hwnd = st.hwnd_listview;
 				return dispatch_win32_call(
 					cpu,
@@ -2686,11 +2703,8 @@ fn dispatch_shell_step(
 				return dispatch_win32_call(cpu, hw, saved, shell.is_zoomed_va, &[hwnd]);
 			}
 			ShellStep::PosFg => {
-				let work_h = if st.hwnd_tray != 0 {
-					h.saturating_sub(st.tb_h.clamp(24, 64) as u64)
-				} else {
-					h
-				};
+				let vis_h = if st.tb_vis_h > 0 { st.tb_vis_h } else { st.tb_h }.clamp(24, 64) as u64;
+				let work_h = if st.hwnd_tray != 0 { h.saturating_sub(vis_h) } else { h };
 				let hwnd = st.hwnd_fg;
 				let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS;
 				return dispatch_win32_call(
@@ -2784,26 +2798,10 @@ fn dispatch_shell_step(
 					&[0, 0, 0, rdw_shell],
 				);
 			}
-			ShellStep::NotifyTrayTheme => {
-				// XP Shell_TrayWnd (x=99..103) and TrayNotifyWnd (x=W-95..W-1) both turn pure black
-				// (0,0,0) after ChangeDisplaySettingsW even when HLE is off or running under KVM, while
-				// Start and ReBarWindow32 repaint cleanly. Post non-blocking WM_THEMECHANGED on XP so
-				// uxtheme discards and recreates the invalidated Luna taskbar surfaces.
-				let is_xp = !saved.is_64bit && matches!(user32_base, 0x7E41_0000 | 0x77D4_0000);
-				if !is_xp || st.hwnd_tray == 0 || shell.post_msg_va == 0 {
-					st.step = if is_xp && st.hwnd_tray != 0 { ShellStep::FindTrayNotify } else { ShellStep::RedrawTray };
-					continue;
-				}
-				let hwnd_tray = st.hwnd_tray;
-				return dispatch_win32_call(
-					cpu,
-					hw,
-					saved,
-					shell.post_msg_va,
-					&[hwnd_tray, WM_THEMECHANGED, 0, 0],
-				);
-			}
 			ShellStep::FindTrayNotify => {
+				// Do not post synthetic WM_THEMECHANGED on XP: it causes CTray, ReBarWindow32,
+				// TrayNotifyWnd, and TrayClockWClass to tear down their Luna theme handles and
+				// erase to COLOR_3DFACE (#ECE9D8) beige with classic black text.
 				let is_xp = !saved.is_64bit && matches!(user32_base, 0x7E41_0000 | 0x77D4_0000);
 				if !is_xp || st.hwnd_tray == 0 || shell.find_window_ex_va == 0 {
 					st.step = ShellStep::RedrawTray;
@@ -2815,14 +2813,6 @@ fn dispatch_shell_step(
 				}
 				let hwnd_tray = st.hwnd_tray;
 				return dispatch_win32_call(cpu, hw, saved, shell.find_window_ex_va, &[hwnd_tray, 0, str_va, 0]);
-			}
-			ShellStep::NotifyTrayNotifyTheme => {
-				if st.hwnd_tray_notify == 0 || shell.post_msg_va == 0 {
-					st.step = ShellStep::RedrawTrayNotify;
-					continue;
-				}
-				let hwnd = st.hwnd_tray_notify;
-				return dispatch_win32_call(cpu, hw, saved, shell.post_msg_va, &[hwnd, WM_THEMECHANGED, 0, 0]);
 			}
 			ShellStep::RedrawTrayNotify => {
 				if st.hwnd_tray_notify == 0 || shell.redraw_window_va == 0 {
@@ -2844,14 +2834,6 @@ fn dispatch_shell_step(
 				let hwnd_notify = st.hwnd_tray_notify;
 				return dispatch_win32_call(cpu, hw, saved, shell.find_window_ex_va, &[hwnd_notify, 0, str_va, 0]);
 			}
-			ShellStep::NotifyTrayClockTheme => {
-				if st.hwnd_tray_clock == 0 || shell.post_msg_va == 0 {
-					st.step = ShellStep::RedrawTrayClock;
-					continue;
-				}
-				let hwnd = st.hwnd_tray_clock;
-				return dispatch_win32_call(cpu, hw, saved, shell.post_msg_va, &[hwnd, WM_THEMECHANGED, 0, 0]);
-			}
 			ShellStep::RedrawTrayClock => {
 				if st.hwnd_tray_clock == 0 || shell.redraw_window_va == 0 {
 					st.step = ShellStep::FindReBar;
@@ -2871,14 +2853,6 @@ fn dispatch_shell_step(
 				}
 				let hwnd_tray = st.hwnd_tray;
 				return dispatch_win32_call(cpu, hw, saved, shell.find_window_ex_va, &[hwnd_tray, 0, str_va, 0]);
-			}
-			ShellStep::NotifyReBarTheme => {
-				if st.hwnd_rebar == 0 || shell.post_msg_va == 0 {
-					st.step = ShellStep::RedrawReBar;
-					continue;
-				}
-				let hwnd = st.hwnd_rebar;
-				return dispatch_win32_call(cpu, hw, saved, shell.post_msg_va, &[hwnd, WM_THEMECHANGED, 0, 0]);
 			}
 			ShellStep::RedrawReBar => {
 				if st.hwnd_rebar == 0 || shell.redraw_window_va == 0 {
@@ -2912,6 +2886,51 @@ fn dispatch_shell_step(
 			ShellStep::Done => return false,
 		}
 	}
+}
+
+/// Computes Shell_TrayWnd destination `(x, y, w, h, vis_h)` from its current window rect,
+/// preserving any 1..=8 px off-screen WS_THICKFRAME overhang without miscomputing `vis_h` when
+/// the shell already moved the taskbar to `actual_h` before RectTray ran.
+fn tray_rect_geometry(
+	left: i32,
+	top: i32,
+	right: i32,
+	bottom: i32,
+	prev_w: u32,
+	prev_h: u32,
+	actual_w: u32,
+	actual_h: u32,
+) -> (u64, u64, u64, u32, u32) {
+	let raw_h = bottom.saturating_sub(top);
+	let tb_h = if raw_h > 0 { (raw_h as u32).clamp(24, 64) } else { 30 };
+	let pw = prev_w as i32;
+	let ph = prev_h as i32;
+	let aw = actual_w as i32;
+	let ah = actual_h as i32;
+	let over_l = if left < 0 && left >= -8 { (-left) as u64 } else { 0 };
+	let over_r = if aw > 0 && right > aw && right - aw <= 8 {
+		(right - aw) as u64
+	} else if pw > 0 && right > pw && right - pw <= 8 {
+		(right - pw) as u64
+	} else {
+		0
+	};
+	let over_b = if ah > 0 && bottom > ah && bottom - ah <= 8 {
+		(bottom - ah) as u64
+	} else if ph > 0 && bottom > ph && bottom - ph <= 8 {
+		(bottom - ph) as u64
+	} else {
+		0
+	};
+	let tb_vis_h = if raw_h > 0 {
+		raw_h.saturating_sub(over_b as i32).clamp(24, 64) as u32
+	} else {
+		tb_h
+	};
+	let tb_x = (-(over_l as i64)) as u64;
+	let tb_w = (actual_w as u64).saturating_add(over_l).saturating_add(over_r);
+	let tb_y = (actual_h as u64).saturating_add(over_b).saturating_sub(tb_h as u64);
+	(tb_x, tb_y, tb_w, tb_h, tb_vis_h)
 }
 
 /// Builds a ranked fallback list of standard VBE modes that fit within `(w, h)`,
@@ -6795,6 +6814,11 @@ mod tests {
 				hwnd_worker,
 				hwnd_fg: 0,
 				tb_h: 30,
+				tb_left: 0,
+				tb_top: 690,
+				tb_right: 1280,
+				tb_bottom: 720,
+				tb_vis_h: 30,
 				step,
 			}),
 		};
@@ -6873,6 +6897,11 @@ mod tests {
 			hwnd_worker: 0,
 			hwnd_fg: 0,
 			tb_h: 30,
+			tb_left: 0,
+			tb_top: 690,
+			tb_right: 1280,
+			tb_bottom: 720,
+			tb_vis_h: 30,
 			step: ShellStep::QueryWallpaper,
 		});
 		resizer.in_flight = Some(saved);
@@ -7527,5 +7556,15 @@ mod tests {
 		assert_eq!(m.board.hw.chip.kbd_queue_len().0, 0);
 		resizer.poll_win16(&m.cpu, &mut m.board.hw, 250_000);
 		assert!(m.board.hw.chip.kbd_queue_len().0 > 0);
+	}
+
+	#[test]
+	fn tray_rect_geometry_preserves_overhang_without_inflating_visible_height() {
+		// Taskbar already positioned at new height (1280x800 -> 1024x768) must keep vis_h=36, not 64.
+		let (x, y, w, h, vis_h) = tray_rect_geometry(0, 732, 1024, 768, 1280, 800, 1024, 768);
+		assert_eq!((x, y, w, h, vis_h), (0, 732, 1024, 36, 36));
+		// Taskbar with 2px off-screen WS_THICKFRAME overhang keeps negative x and exact overhang width/height.
+		let (x, y, w, h, vis_h) = tray_rect_geometry(-2, 562, 802, 602, 800, 600, 1280, 720);
+		assert_eq!((x, y, w, h, vis_h), ((-2i64) as u64, 682, 1284, 40, 38));
 	}
 }
