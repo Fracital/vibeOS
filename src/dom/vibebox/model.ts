@@ -472,6 +472,7 @@ const PAGES_ELI_GIFT_EXTENTS: ReadonlySet<string> = new Set([
 	'elks-hd32-fat',
 	'openbsd',
 	'freebsd',
+	'netbsd',
 ]);
 const edgeExtentUrl = (osId: string): string => {
 	if (PAGES_ELI_GIFT_EXTENTS.has(osId)) {
@@ -2415,7 +2416,8 @@ export class VibeBoxStore {
 							norm.id === 'vibedos-basiclinux' ||
 							norm.id === 'vibedos-elks' ||
 							norm.id === 'vibedos-openbsd' ||
-							norm.id === 'vibedos-freebsd') &&
+							norm.id === 'vibedos-freebsd' ||
+							norm.id === 'vibedos-netbsd') &&
 						(norm.storage.hda.url !== def.storage.hda.url || norm.storage.hda.size !== def.storage.hda.size)
 					) {
 						norm.storage.hda = { ...def.storage.hda };

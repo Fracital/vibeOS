@@ -175,6 +175,7 @@ fn is_edge_vext_spec(spec: &str) -> bool {
 			| "elks-hd32-fat"
 			| "openbsd"
 			| "freebsd"
+			| "netbsd"
 	)
 }
 
