@@ -618,3 +618,354 @@ test('fetchCachedSnapshotBytes deduplicates against slow cache.put and rejected 
 		resetSnapshotCacheStateForTest();
 	}
 });
+
+test('cross-origin .vds.br uses Range 206 multi-chunk assembly, respects concurrency cap, caches headers, and reports progress', async () => {
+	resetSnapshotCacheStateForTest();
+	const prevCaches = globalThis.caches;
+	const prevFetch = globalThis.fetch;
+
+	const CHUNK = 8 * 1024 * 1024;
+	const TOTAL = CHUNK * 2 + 12345; // 3 chunks: 8 MiB, 8 MiB, 12345 bytes
+	const expected = new Uint8Array(TOTAL);
+	for (let i = 0; i < TOTAL; i += 4093) {
+		expected[i] = (i * 31) & 0xff;
+	}
+	expected[0] = 0x56;
+	expected[1] = 0x44;
+	expected[2] = 0x53;
+	expected[3] = 0x31;
+	expected[TOTAL - 1] = 0xaa;
+
+	const targetUrl = 'https://pages.eli.gift/vibedos/states/tiny10.vds.br';
+	const versionedUrl = `${targetUrl}?h=992d0d99f355`;
+	const cache = createMockCache();
+	const rangesSeen = [];
+	const progressEvents = [];
+	let active = 0;
+	let maxActive = 0;
+
+	globalThis.caches = {
+		async open() {
+			return cache;
+		},
+		async delete() {
+			return true;
+		},
+	};
+	globalThis.fetch = async (url, init) => {
+		const u = String(url);
+		if (u.endsWith('/vibedos-states/manifest.json')) {
+			return new Response(JSON.stringify({ [targetUrl]: '992d0d99f355' }), { status: 200 });
+		}
+		if (u === versionedUrl) {
+			const rangeHdr = new Headers(init?.headers).get('Range');
+			assert.ok(rangeHdr, 'expected Range header on cross-origin .vds.br request');
+			const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHdr);
+			assert.ok(match, `unexpected Range header: ${rangeHdr}`);
+			const reqStart = Number(match[1]);
+			const reqEnd = Math.min(TOTAL - 1, Number(match[2]));
+			rangesSeen.push(`${reqStart}-${reqEnd}`);
+			active++;
+			if (active > maxActive) maxActive = active;
+			await new Promise((r) => setTimeout(r, 10));
+			active--;
+			return new Response(expected.subarray(reqStart, reqEnd + 1), {
+				status: 206,
+				headers: {
+					'Content-Range': `bytes ${reqStart}-${reqEnd}/${TOTAL}`,
+					'Content-Type': 'application/octet-stream',
+					ETag: '"tiny10-etag"',
+					'Last-Modified': 'Wed, 01 Jan 2025 00:00:00 GMT',
+				},
+			});
+		}
+		return new Response(null, { status: 404 });
+	};
+
+	try {
+		const buf = await fetchCachedSnapshotBytes(targetUrl, undefined, (p) => {
+			progressEvents.push(p);
+		});
+		assert.ok(buf instanceof ArrayBuffer);
+		assert.equal(buf.byteLength, TOTAL);
+		const actual = new Uint8Array(buf);
+		assert.equal(actual[0], 0x56);
+		assert.equal(actual[TOTAL - 1], 0xaa);
+		assert.equal(Buffer.compare(Buffer.from(actual), Buffer.from(expected)), 0);
+		assert.deepEqual(rangesSeen, [
+			`0-${CHUNK - 1}`,
+			`${CHUNK}-${CHUNK * 2 - 1}`,
+			`${CHUNK * 2}-${TOTAL - 1}`,
+		]);
+		assert.ok(maxActive <= 4, `expected concurrency <= 4, got ${maxActive}`);
+		assert.equal(progressEvents.length, 3);
+		assert.equal(progressEvents[0].chunksDone, 1);
+		assert.equal(progressEvents[0].loadedBytes, CHUNK);
+		assert.equal(progressEvents[2].chunksDone, 3);
+		assert.equal(progressEvents[2].loadedBytes, TOTAL);
+
+		const cachedRes = await cache.match(versionedUrl);
+		assert.ok(cachedRes, 'expected assembled 206 snapshot to be stored in CacheStorage');
+		assert.equal(cachedRes.headers.get('ETag'), '"tiny10-etag"');
+		assert.equal(cachedRes.headers.get('Last-Modified'), 'Wed, 01 Jan 2025 00:00:00 GMT');
+		assert.equal(cachedRes.headers.get('Content-Type'), 'application/octet-stream');
+	} finally {
+		globalThis.caches = prevCaches;
+		globalThis.fetch = prevFetch;
+		resetSnapshotCacheStateForTest();
+	}
+});
+
+test('cross-origin .vds.br retries transient mid-chunk network errors and recovers cleanly', async () => {
+	resetSnapshotCacheStateForTest();
+	const prevCaches = globalThis.caches;
+	const prevFetch = globalThis.fetch;
+
+	const CHUNK = 8 * 1024 * 1024;
+	const TOTAL = CHUNK + 4096;
+	const expected = new Uint8Array(TOTAL);
+	expected.fill(0x42, 0, CHUNK);
+	expected.fill(0x99, CHUNK);
+
+	const targetUrl = 'https://pages.eli.gift/vibedos/states/retrytest.vds.br';
+	const versionedUrl = `${targetUrl}?h=123456abcdef`;
+	const cache = createMockCache();
+	const attemptsByRange = new Map();
+
+	globalThis.caches = {
+		async open() {
+			return cache;
+		},
+		async delete() {
+			return true;
+		},
+	};
+	globalThis.fetch = async (url, init) => {
+		const u = String(url);
+		if (u.endsWith('/vibedos-states/manifest.json')) {
+			return new Response(JSON.stringify({ [targetUrl]: '123456abcdef' }), { status: 200 });
+		}
+		if (u === versionedUrl) {
+			const rangeHdr = new Headers(init?.headers).get('Range');
+			const attempt = (attemptsByRange.get(rangeHdr) ?? 0) + 1;
+			attemptsByRange.set(rangeHdr, attempt);
+			const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHdr);
+			const reqStart = Number(match[1]);
+			const reqEnd = Math.min(TOTAL - 1, Number(match[2]));
+			if (reqStart === CHUNK && attempt === 1) {
+				throw new TypeError('ERR_QUIC_PROTOCOL_ERROR');
+			}
+			return new Response(expected.subarray(reqStart, reqEnd + 1), {
+				status: 206,
+				headers: {
+					'Content-Range': `bytes ${reqStart}-${reqEnd}/${TOTAL}`,
+				},
+			});
+		}
+		return new Response(null, { status: 404 });
+	};
+
+	try {
+		const buf = await fetchCachedSnapshotBytes(targetUrl);
+		assert.ok(buf instanceof ArrayBuffer);
+		assert.equal(buf.byteLength, TOTAL);
+		const actual = new Uint8Array(buf);
+		assert.equal(actual[0], 0x42);
+		assert.equal(actual[CHUNK - 1], 0x42);
+		assert.equal(actual[CHUNK], 0x99);
+		assert.equal(actual[TOTAL - 1], 0x99);
+		assert.equal(attemptsByRange.get(`bytes=0-${CHUNK - 1}`), 1);
+		assert.equal(attemptsByRange.get(`bytes=${CHUNK}-${TOTAL - 1}`), 2);
+	} finally {
+		globalThis.caches = prevCaches;
+		globalThis.fetch = prevFetch;
+		resetSnapshotCacheStateForTest();
+	}
+});
+
+test('cross-origin .vds.br falls back to full body on 200 OK and tolerates CacheStorage quota errors', async () => {
+	resetSnapshotCacheStateForTest();
+	const prevCaches = globalThis.caches;
+	const prevFetch = globalThis.fetch;
+
+	const payload = new Uint8Array([0x56, 0x44, 0x53, 0x31, 0xde, 0xad, 0xbe, 0xef]);
+	const targetUrl = 'https://pages.eli.gift/vibedos/states/fallback200.vds.br';
+	const versionedUrl = `${targetUrl}?h=abcdef012345`;
+	let fetches = 0;
+
+	const quotaFailingCache = createMockCache();
+	quotaFailingCache.put = async () => {
+		throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+	};
+
+	globalThis.caches = {
+		async open() {
+			return quotaFailingCache;
+		},
+		async delete() {
+			return true;
+		},
+	};
+	globalThis.fetch = async (url, init) => {
+		const u = String(url);
+		if (u.endsWith('/vibedos-states/manifest.json')) {
+			return new Response(JSON.stringify({ [targetUrl]: 'abcdef012345' }), { status: 200 });
+		}
+		if (u === versionedUrl) {
+			fetches++;
+			assert.ok(new Headers(init?.headers).get('Range'));
+			return new Response(payload, {
+				status: 200,
+				headers: { 'Content-Type': 'application/octet-stream' },
+			});
+		}
+		return new Response(null, { status: 404 });
+	};
+
+	try {
+		const first = await fetchCachedSnapshotBytes(targetUrl);
+		assert.ok(first);
+		assert.deepEqual(Array.from(new Uint8Array(first)), Array.from(payload));
+		assert.equal(fetches, 1);
+
+		// Should reuse rememberRecentSnapshotBytes even though cache.put threw quota error.
+		const second = await fetchCachedSnapshotBytes(targetUrl);
+		assert.ok(second);
+		assert.deepEqual(Array.from(new Uint8Array(second)), Array.from(payload));
+		assert.equal(fetches, 1);
+	} finally {
+		globalThis.caches = prevCaches;
+		globalThis.fetch = prevFetch;
+		resetSnapshotCacheStateForTest();
+	}
+});
+
+test('cross-origin .vds.br skips >64 MiB speculative low-priority prefetch without setting missing TTL', async () => {
+	resetSnapshotCacheStateForTest();
+	const prevCaches = globalThis.caches;
+	const prevFetch = globalThis.fetch;
+
+	const CHUNK = 8 * 1024 * 1024;
+	const HUGE_TOTAL = 269 * 1024 * 1024;
+	const targetUrl = 'https://pages.eli.gift/vibedos/states/huge-prefetch.vds.br';
+	const versionedUrl = `${targetUrl}?h=deadbeef0000`;
+	const cache = createMockCache();
+	let requests = 0;
+	let bodyCancelled = false;
+
+	globalThis.caches = {
+		async open() {
+			return cache;
+		},
+		async delete() {
+			return true;
+		},
+	};
+	globalThis.fetch = async (url, init) => {
+		const u = String(url);
+		if (u.endsWith('/vibedos-states/manifest.json')) {
+			return new Response(JSON.stringify({ [targetUrl]: 'deadbeef0000' }), { status: 200 });
+		}
+		if (u === versionedUrl) {
+			requests++;
+			if (requests === 1) {
+				assert.equal(init?.priority, 'low');
+				const stream = new ReadableStream({
+					cancel() {
+						bodyCancelled = true;
+					},
+				});
+				return new Response(stream, {
+					status: 206,
+					headers: {
+						'Content-Range': `bytes 0-${CHUNK - 1}/${HUGE_TOTAL}`,
+					},
+				});
+			}
+			// Subsequent normal boot fetch succeeds (proving missing TTL was NOT set).
+			assert.notEqual(init?.priority, 'low');
+			return new Response(new Uint8Array([0x56, 0x44, 0x53, 0x31]), { status: 200 });
+		}
+		return new Response(null, { status: 404 });
+	};
+
+	try {
+		prefetchSnapshot(targetUrl);
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(requests, 1);
+		assert.equal(bodyCancelled, true);
+		assert.equal(cache.entries.has(versionedUrl), false);
+
+		const bootBuf = await fetchCachedSnapshotBytes(targetUrl);
+		assert.ok(bootBuf);
+		assert.deepEqual(Array.from(new Uint8Array(bootBuf)), [0x56, 0x44, 0x53, 0x31]);
+		assert.equal(requests, 2);
+	} finally {
+		globalThis.caches = prevCaches;
+		globalThis.fetch = prevFetch;
+		resetSnapshotCacheStateForTest();
+	}
+});
+
+test('cross-origin .vds.br records missing TTL on 404/410 and aborts chunk workers cleanly on caller AbortSignal', async () => {
+	resetSnapshotCacheStateForTest();
+	const prevCaches = globalThis.caches;
+	const prevFetch = globalThis.fetch;
+
+	const missingUrl = 'https://pages.eli.gift/vibedos/states/missing.vds.br';
+	const abortUrl = 'https://pages.eli.gift/vibedos/states/abortable.vds.br';
+	const cache = createMockCache();
+	let missingCalls = 0;
+	let abortSignalObserved = false;
+
+	globalThis.caches = {
+		async open() {
+			return cache;
+		},
+		async delete() {
+			return true;
+		},
+	};
+	globalThis.fetch = async (url, init) => {
+		const u = String(url);
+		if (u.endsWith('/vibedos-states/manifest.json')) {
+			return new Response(JSON.stringify({}), { status: 200 });
+		}
+		if (u === missingUrl) {
+			missingCalls++;
+			return new Response(null, { status: 404 });
+		}
+		if (u === abortUrl) {
+			return new Promise((_, reject) => {
+				init?.signal?.addEventListener(
+					'abort',
+					() => {
+						abortSignalObserved = true;
+						const err = new Error('Aborted');
+						err.name = 'AbortError';
+						reject(err);
+					},
+					{ once: true }
+				);
+			});
+		}
+		return new Response(null, { status: 404 });
+	};
+
+	try {
+		assert.equal(await fetchCachedSnapshotBytes(missingUrl), null);
+		assert.equal(await fetchCachedSnapshotBytes(missingUrl), null);
+		assert.equal(missingCalls, 1);
+
+		const controller = new AbortController();
+		const pending = fetchCachedSnapshotBytes(abortUrl, controller.signal);
+		await new Promise((r) => setTimeout(r, 10));
+		controller.abort();
+		assert.equal(await pending, null);
+		assert.equal(abortSignalObserved, true);
+	} finally {
+		globalThis.caches = prevCaches;
+		globalThis.fetch = prevFetch;
+		resetSnapshotCacheStateForTest();
+	}
+});

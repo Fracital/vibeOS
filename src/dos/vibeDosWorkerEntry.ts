@@ -15,6 +15,7 @@ import {
 	NtLogicalCursorState,
 	WIN2K_LOGICAL_CURSOR_LAYOUT,
 	Win16GuestCursorState,
+	WinNt35CursorState,
 	XP_CURSOR_LAYOUT,
 	XP_LOGICAL_CURSOR_LAYOUT,
 } from './guestCursorState';
@@ -787,6 +788,9 @@ export class VibeDosDedicatedWorker {
 	private readonly xpCursorState = new NtGuestCursorState();
 	// NT 4.0 and 2000: the cursor win32k shows, and the blanking of the pointer GDI draws
 	private readonly ntCursorState = new NtLogicalCursorState();
+	// NT 3.51: csrss.exe winsrv/gdisrv monochrome cursor and SimPointer surface blanking
+	private readonly winnt35CursorState = new WinNt35CursorState();
+	private lastWinNt35CursorKey = '';
 	private lastCursorShapeKey = '';
 	// Windows 3.1 and 98: the cursor handle in USER's data segment and the shape it points at
 	private readonly win16CursorState = new Win16GuestCursorState();
@@ -957,13 +961,16 @@ export class VibeDosDedicatedWorker {
 				if (typeof msg.pointerInside === 'boolean') this.hostPointerInside = msg.pointerInside;
 				if (!this.hostDomCursorActive && this.machine) {
 					this.win16CursorState.restoreWin16Cursors(this.machine.memory.ram, this.machine.cpu);
+					this.winnt35CursorState.restore(this.machine.memory.ram);
 					this.xpCursorState.syncCursorLevelSuppression(this.machine.memory.ram, this.machine.cpu.mmu.cr4, false);
 					this.lastWin16CursorKey = '';
+					this.lastWinNt35CursorKey = '';
 					this.needsCursorEraseNudge = false;
 					this.cursorSprites.setCurrentKnown(0);
 					this.cursorSprites.setSuppressedInRam(false);
 				} else if (this.hostDomCursorActive && !prevHostDomActive) {
 					this.lastWin16CursorKey = '';
+					this.lastWinNt35CursorKey = '';
 					this.needsCursorEraseNudge = true;
 				}
 				// the host stopped drawing the cursor: repaint the whole frame from VRAM so the
@@ -1339,6 +1346,8 @@ export class VibeDosDedicatedWorker {
 			this.guestMouseSync.reset();
 			this.xpCursorState.reset();
 			this.ntCursorState.reset();
+			this.winnt35CursorState.reset();
+			this.lastWinNt35CursorKey = '';
 			this.lastCursorShapeKey = '';
 			this.win16CursorState.reset();
 			this.lastWin16CursorKey = '';
@@ -1825,6 +1834,8 @@ export class VibeDosDedicatedWorker {
 			this.guestMouseSync.reset();
 			this.xpCursorState.reset();
 			this.ntCursorState.reset();
+			this.winnt35CursorState.reset();
+			this.lastWinNt35CursorKey = '';
 			this.lastCursorShapeKey = '';
 			this.win16CursorState.reset();
 			this.lastWin16CursorKey = '';
@@ -2143,15 +2154,41 @@ export class VibeDosDedicatedWorker {
 		}
 		const ram = machine.memory.ram;
 		const cr4 = machine.cpu.mmu.cr4;
-		const shape = state.read(ram, cr4, cursorAsyncPa);
 		// a trapped pointer (win32kHle.ts) is never drawn by the guest, and the host needs its real shape
 		const trapped = machine.guestKernelHle.isEnabled() && machine.guestKernelHle.win32k.isPointerTrapped();
-		if (this.hostDomCursorActive && !trapped) {
+		const active = this.hostDomCursorActive && !trapped;
+		// NT 3.51 shares the winnt4-user gptCursorAsync signature with NT 4.0, so run csrss.exe
+		// cursor suppression whenever NtLogicalCursorState has not located a win32k.sys table.
+		if (kind === 'winnt4-user' && this.winnt35CursorState.isSuppressed()) {
+			this.winnt35CursorState.sync(ram, (machine.cpu.mmu.cr0 & 0x80000000) !== 0 ? machine.cpu.mmu.cr3 : 0, active);
+			if (!active) {
+				this.lastWinNt35CursorKey = '';
+				this.cursorSprites.setCurrentKnown(0);
+				this.cursorSprites.setSuppressedInRam(false);
+				return;
+			}
+			this.cursorSprites.setSuppressedInRam(true);
+			this.maybeNudgeEraseBakedCursor(machine);
+			this.postWinNt35CursorImage();
+			return;
+		}
+		const shape = state.read(ram, cr4, cursorAsyncPa);
+		if (kind === 'winnt4-user' && !state.isLocated()) {
+			const cpuCr3 = (machine.cpu.mmu.cr0 & 0x80000000) !== 0 ? machine.cpu.mmu.cr3 : 0;
+			const blanked = this.winnt35CursorState.sync(ram, cpuCr3, active);
+			if (active && blanked > 0 && this.winnt35CursorState.isSuppressed()) {
+				this.cursorSprites.setSuppressedInRam(true);
+				this.maybeNudgeEraseBakedCursor(machine);
+				this.postWinNt35CursorImage();
+				return;
+			}
+		}
+		if (active) {
 			if (state.isLocated() && state.blankSystemCursors(ram, cr4) > 0) {
 				this.cursorSprites.setSuppressedInRam(true);
 				this.maybeNudgeEraseBakedCursor(machine);
 			}
-		} else if (!this.hostDomCursorActive || trapped) {
+		} else {
 			state.restoreSystemCursors(ram, cr4);
 			this.cursorSprites.setSuppressedInRam(false);
 		}
@@ -2162,6 +2199,32 @@ export class VibeDosDedicatedWorker {
 		if (key === this.lastCursorShapeKey) return;
 		this.lastCursorShapeKey = key;
 		this.post({ type: 'guest-cursor-shape', name, hidden, set });
+	}
+
+	private postWinNt35CursorImage(): void {
+		const img = this.winnt35CursorState.activeCursorImage();
+		if (!img) return;
+		const key = `${img.handle}:${img.width}x${img.height}`;
+		if (key === this.lastWinNt35CursorKey) return;
+		this.lastWinNt35CursorKey = key;
+		this.cursorSprites.setCurrentKnown(
+			this.cursorSprites.addKnownSprite(img.width, img.height, img.hotX, img.hotY, img.rgba.slice(), img.inverts),
+			true
+		);
+		this.cursorSprites.setSuppressedInRam(true);
+		const rgbaCopy = img.rgba.slice();
+		this.post(
+			{
+				type: 'guest-cursor-image',
+				id: img.handle,
+				width: img.width,
+				height: img.height,
+				hotX: img.hotX,
+				hotY: img.hotY,
+				rgba: rgbaCopy,
+			},
+			[rgbaCopy.buffer as ArrayBuffer]
+		);
 	}
 
 	// Nudges the guest pointer by 1px once after RAM cursor blanking so DISPLAY.DRV / win32k
@@ -2204,7 +2267,7 @@ export class VibeDosDedicatedWorker {
 	private reportWin16CursorImage(machine: VibeDosMachine, ptCursorPa: number): void {
 		const ram = machine.memory.ram;
 		if (!this.hostDomCursorActive) {
-			this.win16CursorState.restoreWin16Cursors(ram);
+			this.win16CursorState.restoreWin16Cursors(ram, machine.cpu);
 			this.lastWin16CursorKey = '';
 			this.cursorSprites.setCurrentKnown(0);
 			this.cursorSprites.setSuppressedInRam(false);

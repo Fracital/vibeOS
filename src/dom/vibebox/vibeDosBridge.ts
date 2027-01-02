@@ -380,7 +380,17 @@ let legacySnapshotCachesPurged = false;
 let snapshotManifestPromise: Promise<Record<string, string>> | null = null;
 const evictedSnapshotPathHashes = new Set<string>();
 const snapshotPrefetchInFlight = new Map<string, Promise<void>>();
-const snapshotBytesInFlight = new Map<string, Promise<ArrayBuffer | null>>();
+interface InFlightSnapshotFetch {
+	promise: Promise<ArrayBuffer | null>;
+	priority?: 'low';
+	skippedLowPriority: boolean;
+	controller: AbortController | null;
+	abortableWaiters: Set<AbortSignal>;
+	pinned: boolean;
+	progressListeners: Set<(progress: ShardedSnapshotProgress) => void>;
+}
+
+const snapshotBytesInFlight = new Map<string, InFlightSnapshotFetch>();
 const snapshotRevalidateInFlight = new Set<string>();
 const snapshotRecentBytes = new Map<string, { buf: ArrayBuffer; expiresAt: number }>();
 const RECENT_SNAPSHOT_TTL_MS = 60_000;
@@ -770,6 +780,7 @@ export function resetSnapshotCacheStateForTest(): void {
 	snapshotBytesInFlight.clear();
 	snapshotRevalidateInFlight.clear();
 	snapshotRecentBytes.clear();
+	snapshotMissingUntil.clear();
 	legacySnapshotCachesPurged = false;
 }
 
@@ -1011,51 +1022,456 @@ function rememberRecentSnapshotBytes(url: string, buf: ArrayBuffer): void {
 	snapshotRecentBytes.set(url, { buf: buf.slice(0), expiresAt: now + RECENT_SNAPSHOT_TTL_MS });
 }
 
+const RANGE_SNAPSHOT_CHUNK_BYTES = 8 * 1024 * 1024;
+const RANGE_SNAPSHOT_MAX_CONCURRENCY = 4;
+const RANGE_SNAPSHOT_RETRY_BACKOFF_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
+const RANGE_SNAPSHOT_PREFETCH_MAX_BYTES = 64 * 1024 * 1024;
+
+function isCrossOriginVdsBrUrl(url: string): boolean {
+	try {
+		const origin = snapshotBaseOrigin();
+		const parsed = new URL(url, origin);
+		return (
+			parsed.protocol === 'https:' &&
+			parsed.origin !== origin &&
+			parsed.pathname.toLowerCase().endsWith('.vds.br')
+		);
+	} catch {
+		return false;
+	}
+}
+
+function parseContentRangeHeader(
+	header: string | null
+): { start: number; end: number; total: number } | null {
+	if (!header) return null;
+	const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(header.trim());
+	if (!match) return null;
+	const start = Number(match[1]);
+	const end = Number(match[2]);
+	const total = Number(match[3]);
+	if (
+		!Number.isSafeInteger(start) ||
+		!Number.isSafeInteger(end) ||
+		!Number.isSafeInteger(total) ||
+		start < 0 ||
+		end < start ||
+		total <= end
+	) {
+		return null;
+	}
+	return { start, end, total };
+}
+
+function copySnapshotCacheHeaders(headers: Headers): Array<[string, string]> {
+	const out: Array<[string, string]> = [];
+	for (const name of ['ETag', 'Last-Modified', 'Content-Type']) {
+		const value = headers.get(name);
+		if (value) out.push([name, value]);
+	}
+	return out;
+}
+
+function isTransientRangeError(err: unknown, signal?: AbortSignal): boolean {
+	if (signal?.aborted) return false;
+	if (err instanceof TypeError) return true;
+	if (err instanceof Error && err.name === 'TypeError') return true;
+	if (isAbortError(err)) return true;
+	const msg = err instanceof Error ? err.message : String(err);
+	return /ERR_QUIC_PROTOCOL_ERROR|ERR_HTTP2_PROTOCOL_ERROR/i.test(msg);
+}
+
+async function cancelResponseBodyQuietly(res: Response): Promise<void> {
+	try {
+		await res.body?.cancel?.();
+	} catch {
+		// Ignore body cancellation errors.
+	}
+}
+
+async function storeSnapshotBuffer(
+	versionedUrl: string,
+	cache: Cache | null,
+	buf: ArrayBuffer,
+	cacheHeaders: ReadonlyArray<readonly [string, string]>
+): Promise<void> {
+	let cachePutFailed = false;
+	if (cache) {
+		try {
+			const headers = new Headers();
+			for (const [k, v] of cacheHeaders) {
+				headers.set(k, v);
+			}
+			if (!headers.has('Content-Length')) {
+				headers.set('Content-Length', String(buf.byteLength));
+			}
+			await cache.put(versionedUrl, new Response(buf, { status: 200, headers }));
+		} catch {
+			cachePutFailed = true;
+		}
+	}
+	if (!cache || cachePutFailed) {
+		rememberRecentSnapshotBytes(versionedUrl, buf);
+	}
+}
+
+async function fetchRangeSnapshotBytes(
+	versionedUrl: string,
+	cache: Cache | null,
+	entry: InFlightSnapshotFetch
+): Promise<ArrayBuffer | null> {
+	const signal = entry.controller?.signal;
+	const emitProgress = (progress: ShardedSnapshotProgress): void => {
+		for (const listener of entry.progressListeners) {
+			try {
+				listener(progress);
+			} catch {
+				// Ignore progress callback errors.
+			}
+		}
+	};
+	const makeFetchOpts = (rangeHeader: string): RequestInit & { priority?: string } => {
+		const opts: RequestInit & { priority?: string } = {
+			headers: { Range: rangeHeader },
+		};
+		if (entry.priority) opts.priority = entry.priority;
+		if (signal) opts.signal = signal;
+		return opts;
+	};
+
+	const firstRangeEnd = RANGE_SNAPSHOT_CHUNK_BYTES - 1;
+	let chunk0: Uint8Array | null = null;
+	let firstRange: { start: number; end: number; total: number } | null = null;
+	let cacheHeaders: Array<[string, string]> = [];
+	let lastFirstErr: unknown = null;
+
+	for (let attempt = 0; attempt <= RANGE_SNAPSHOT_RETRY_BACKOFF_MS.length; attempt++) {
+		if (signal?.aborted) return null;
+		try {
+			const res = await fetch(versionedUrl, makeFetchOpts(`bytes=0-${firstRangeEnd}`));
+			if (res.status === 404 || res.status === 410) {
+				await cancelResponseBodyQuietly(res);
+				snapshotMissingUntil.set(versionedUrl, Date.now() + MISSING_SNAPSHOT_TTL_MS);
+				return null;
+			}
+			if (res.status === 200) {
+				snapshotMissingUntil.delete(versionedUrl);
+				const hdrs = copySnapshotCacheHeaders(res.headers);
+				const buf = await res.arrayBuffer();
+				await storeSnapshotBuffer(versionedUrl, cache, buf, hdrs);
+				emitProgress({
+					url: versionedUrl,
+					loadedBytes: buf.byteLength,
+					totalBytes: buf.byteLength,
+					chunksDone: 1,
+					chunksTotal: 1,
+				});
+				return buf;
+			}
+			if (res.status === 206) {
+				const parsed = parseContentRangeHeader(res.headers.get('Content-Range'));
+				if (!parsed || parsed.start !== 0) {
+					await cancelResponseBodyQuietly(res);
+					throw new Error(
+						`Invalid Content-Range header on 206 response for ${versionedUrl}: ${String(
+							res.headers.get('Content-Range')
+						)}`
+					);
+				}
+				snapshotMissingUntil.delete(versionedUrl);
+				if (entry.priority === 'low' && parsed.total > RANGE_SNAPSHOT_PREFETCH_MAX_BYTES) {
+					entry.skippedLowPriority = true;
+					await cancelResponseBodyQuietly(res);
+					return null;
+				}
+				const hdrs = copySnapshotCacheHeaders(res.headers);
+				const bytes = new Uint8Array(await res.arrayBuffer());
+				const expectedLen = parsed.end - parsed.start + 1;
+				if (bytes.byteLength !== expectedLen) {
+					throw new Error(
+						`Initial range chunk length mismatch for ${versionedUrl}: got ${bytes.byteLength}, expected ${expectedLen}`
+					);
+				}
+				chunk0 = bytes;
+				firstRange = parsed;
+				cacheHeaders = hdrs;
+				break;
+			}
+			await cancelResponseBodyQuietly(res);
+			if (res.status === 429 || res.status >= 500) {
+				lastFirstErr = new Error(`Snapshot range request failed (${res.status}) for ${versionedUrl}`);
+			} else {
+				return null;
+			}
+		} catch (err) {
+			if (signal?.aborted) return null;
+			const retryable =
+				isTransientRangeError(err, signal) ||
+				(err instanceof Error &&
+					/Invalid Content-Range header|Initial range chunk length mismatch/.test(err.message));
+			if (!retryable) {
+				throw err;
+			}
+			lastFirstErr = err;
+		}
+		if (attempt < RANGE_SNAPSHOT_RETRY_BACKOFF_MS.length) {
+			try {
+				await sleepWithAbort(RANGE_SNAPSHOT_RETRY_BACKOFF_MS[attempt], signal);
+			} catch (err) {
+				if (signal?.aborted) return null;
+				throw err;
+			}
+		}
+	}
+
+	if (!chunk0 || !firstRange) {
+		throw lastFirstErr ?? new Error(`Failed to fetch initial snapshot range for ${versionedUrl}`);
+	}
+
+	const totalBytes = firstRange.total;
+	const out = new Uint8Array(totalBytes);
+	out.set(chunk0, 0);
+
+	const remainingRanges: Array<{ start: number; end: number }> = [];
+	for (let offset = firstRange.end + 1; offset < totalBytes; offset += RANGE_SNAPSHOT_CHUNK_BYTES) {
+		remainingRanges.push({
+			start: offset,
+			end: Math.min(totalBytes - 1, offset + RANGE_SNAPSHOT_CHUNK_BYTES - 1),
+		});
+	}
+
+	const chunksTotal = 1 + remainingRanges.length;
+	let loadedBytes = chunk0.byteLength;
+	let chunksDone = 1;
+	emitProgress({
+		url: versionedUrl,
+		loadedBytes,
+		totalBytes,
+		chunksDone,
+		chunksTotal,
+	});
+
+	if (remainingRanges.length > 0) {
+		let nextIndex = 0;
+		let firstError: unknown = null;
+		let missingHit = false;
+		const workerCount = Math.min(RANGE_SNAPSHOT_MAX_CONCURRENCY, remainingRanges.length);
+
+		const fetchOneChunk = async (start: number, end: number): Promise<Uint8Array | null> => {
+			const expectedLen = end - start + 1;
+			let lastErr: unknown = null;
+			for (let attempt = 0; attempt <= RANGE_SNAPSHOT_RETRY_BACKOFF_MS.length; attempt++) {
+				if (signal?.aborted) return null;
+				try {
+					const res = await fetch(versionedUrl, makeFetchOpts(`bytes=${start}-${end}`));
+					if (res.status === 404 || res.status === 410) {
+						await cancelResponseBodyQuietly(res);
+						snapshotMissingUntil.set(versionedUrl, Date.now() + MISSING_SNAPSHOT_TTL_MS);
+						missingHit = true;
+						return null;
+					}
+					if (res.status === 206) {
+						const cr = parseContentRangeHeader(res.headers.get('Content-Range'));
+						if (cr && (cr.start !== start || cr.end !== end || cr.total !== totalBytes)) {
+							await cancelResponseBodyQuietly(res);
+							throw new Error(
+								`Unexpected Content-Range for ${versionedUrl}: got bytes ${cr.start}-${cr.end}/${cr.total}, expected ${start}-${end}/${totalBytes}`
+							);
+						}
+						const bytes = new Uint8Array(await res.arrayBuffer());
+						if (bytes.byteLength !== expectedLen) {
+							throw new Error(
+								`Range chunk length mismatch for ${versionedUrl}: got ${bytes.byteLength}, expected ${expectedLen}`
+							);
+						}
+						return bytes;
+					}
+					if (res.status === 200) {
+						const bytes = new Uint8Array(await res.arrayBuffer());
+						if (bytes.byteLength !== expectedLen) {
+							throw new Error(
+								`Range chunk 200 length mismatch for ${versionedUrl}: got ${bytes.byteLength}, expected ${expectedLen}`
+							);
+						}
+						return bytes;
+					}
+					await cancelResponseBodyQuietly(res);
+					if (res.status === 429 || res.status >= 500) {
+						lastErr = new Error(
+							`Snapshot range chunk ${start}-${end} failed (${res.status}) for ${versionedUrl}`
+						);
+					} else {
+						throw new Error(
+							`Snapshot range chunk ${start}-${end} failed (${res.status}) for ${versionedUrl}`
+						);
+					}
+				} catch (err) {
+					if (signal?.aborted) return null;
+					const retryable =
+						isTransientRangeError(err, signal) ||
+						(err instanceof Error &&
+							/Unexpected Content-Range|Range chunk (?:200 )?length mismatch|failed \((?:429|5\d\d)\)/.test(
+								err.message
+							));
+					if (!retryable) {
+						throw err;
+					}
+					lastErr = err;
+				}
+				if (attempt < RANGE_SNAPSHOT_RETRY_BACKOFF_MS.length) {
+					try {
+						await sleepWithAbort(RANGE_SNAPSHOT_RETRY_BACKOFF_MS[attempt], signal);
+					} catch (err) {
+						if (signal?.aborted) return null;
+						throw err;
+					}
+				}
+			}
+			throw lastErr ?? new Error(`Failed to fetch snapshot chunk ${start}-${end} for ${versionedUrl}`);
+		};
+
+		const runWorker = async (): Promise<void> => {
+			for (;;) {
+				if (firstError !== null || missingHit || signal?.aborted) return;
+				const idx = nextIndex++;
+				if (idx >= remainingRanges.length) return;
+				const { start, end } = remainingRanges[idx];
+				try {
+					const bytes = await fetchOneChunk(start, end);
+					if (!bytes) return;
+					out.set(bytes, start);
+					loadedBytes += bytes.byteLength;
+					chunksDone++;
+					emitProgress({
+						url: versionedUrl,
+						loadedBytes,
+						totalBytes,
+						chunksDone,
+						chunksTotal,
+					});
+				} catch (err) {
+					if (firstError === null) firstError = err;
+					return;
+				}
+			}
+		};
+
+		const workers: Promise<void>[] = [];
+		for (let i = 0; i < workerCount; i++) {
+			workers.push(runWorker());
+		}
+		await Promise.all(workers);
+		if (signal?.aborted || missingHit) return null;
+		if (firstError !== null) throw firstError;
+	}
+
+	await storeSnapshotBuffer(versionedUrl, cache, out.buffer, cacheHeaders);
+	return out.buffer;
+}
+
+async function awaitInFlightSnapshot(
+	entry: InFlightSnapshotFetch,
+	signal?: AbortSignal,
+	onProgress?: (progress: ShardedSnapshotProgress) => void
+): Promise<ArrayBuffer | null> {
+	if (onProgress) entry.progressListeners.add(onProgress);
+	let onAbort: (() => void) | null = null;
+	if (!signal) {
+		entry.pinned = true;
+	} else {
+		if (signal.aborted) {
+			if (onProgress) entry.progressListeners.delete(onProgress);
+			return null;
+		}
+		entry.abortableWaiters.add(signal);
+		onAbort = () => {
+			entry.abortableWaiters.delete(signal);
+			if (!entry.pinned && entry.abortableWaiters.size === 0 && entry.controller) {
+				entry.controller.abort();
+			}
+			// Prevent unhandled rejection if caller already stopped awaiting this race.
+			entry.promise.catch(() => {});
+		};
+		signal.addEventListener('abort', onAbort, { once: true });
+	}
+	try {
+		return await awaitWithAbort(entry.promise, signal);
+	} finally {
+		if (onProgress) entry.progressListeners.delete(onProgress);
+		if (signal && onAbort) {
+			signal.removeEventListener('abort', onAbort);
+			entry.abortableWaiters.delete(signal);
+		}
+	}
+}
+
 function startSnapshotBytesFetch(
 	versionedUrl: string,
 	cache: Cache | null,
-	priority?: 'low'
-): Promise<ArrayBuffer | null> {
+	priority?: 'low',
+	onProgress?: (progress: ShardedSnapshotProgress) => void
+): InFlightSnapshotFetch | null {
 	const existing = snapshotBytesInFlight.get(versionedUrl);
-	if (existing) return existing;
+	if (existing) {
+		if (!priority && existing.priority === 'low') {
+			existing.priority = undefined;
+		}
+		if (onProgress) existing.progressListeners.add(onProgress);
+		return existing;
+	}
 	const missingUntil = snapshotMissingUntil.get(versionedUrl);
 	if (missingUntil !== undefined && Date.now() < missingUntil) {
-		return Promise.resolve(null);
+		return null;
 	}
+	const useRangeFetch = isCrossOriginVdsBrUrl(versionedUrl);
+	const entry: InFlightSnapshotFetch = {
+		promise: Promise.resolve(null),
+		priority,
+		skippedLowPriority: false,
+		controller: useRangeFetch ? new AbortController() : null,
+		abortableWaiters: new Set(),
+		pinned: false,
+		progressListeners: new Set(onProgress ? [onProgress] : []),
+	};
 	const fetchOpts: RequestInit & { priority?: string } | undefined = priority ? { priority } : undefined;
-	const task = (async (): Promise<ArrayBuffer | null> => {
-		const res = await fetch(versionedUrl, fetchOpts);
-		if (!res.ok) {
-			if (res.status === 404 || res.status === 410) {
-				snapshotMissingUntil.set(versionedUrl, Date.now() + MISSING_SNAPSHOT_TTL_MS);
-			}
-			return null;
-		}
-		snapshotMissingUntil.delete(versionedUrl);
-		let cachePutFailed = false;
-		let cachePutPromise: Promise<void> | null = null;
-		if (cache) {
-			try {
-				const toCache = res.clone();
-				// Await cache.put before clearing snapshotBytesInFlight so a caller racing
-				// prefetchSnapshot always sees either the in-flight promise or the cached entry.
-				cachePutPromise = cache.put(versionedUrl, toCache).catch(() => {
-					cachePutFailed = true;
-				});
-			} catch {
-				cachePutFailed = true;
-			}
-		}
-		const [buf] = await Promise.all([res.arrayBuffer(), cachePutPromise ?? Promise.resolve()]);
-		if (!cache || cachePutFailed) {
-			rememberRecentSnapshotBytes(versionedUrl, buf);
-		}
-		return buf;
-	})().finally(() => {
+	const task = (
+		useRangeFetch
+			? fetchRangeSnapshotBytes(versionedUrl, cache, entry)
+			: (async (): Promise<ArrayBuffer | null> => {
+					const res = await fetch(versionedUrl, fetchOpts);
+					if (!res.ok) {
+						if (res.status === 404 || res.status === 410) {
+							snapshotMissingUntil.set(versionedUrl, Date.now() + MISSING_SNAPSHOT_TTL_MS);
+						}
+						return null;
+					}
+					snapshotMissingUntil.delete(versionedUrl);
+					let cachePutFailed = false;
+					let cachePutPromise: Promise<void> | null = null;
+					if (cache) {
+						try {
+							const toCache = res.clone();
+							// Await cache.put before clearing snapshotBytesInFlight so a caller racing
+							// prefetchSnapshot always sees either the in-flight promise or the cached entry.
+							cachePutPromise = cache.put(versionedUrl, toCache).catch(() => {
+								cachePutFailed = true;
+							});
+						} catch {
+							cachePutFailed = true;
+						}
+					}
+					const [buf] = await Promise.all([res.arrayBuffer(), cachePutPromise ?? Promise.resolve()]);
+					if (!cache || cachePutFailed) {
+						rememberRecentSnapshotBytes(versionedUrl, buf);
+					}
+					return buf;
+				})()
+	).finally(() => {
 		snapshotBytesInFlight.delete(versionedUrl);
 	});
-	snapshotBytesInFlight.set(versionedUrl, task);
-	return task;
+	entry.promise = task;
+	snapshotBytesInFlight.set(versionedUrl, entry);
+	return entry;
 }
 
 export async function fetchCachedSnapshotBytes(
@@ -1070,8 +1486,12 @@ export async function fetchCachedSnapshotBytes(
 	const { baseUrl, versionedUrl, hash } = resolveVersionedSnapshotUrl(stateImageUrl, manifest);
 	const inFlightBytes = snapshotBytesInFlight.get(versionedUrl);
 	if (inFlightBytes) {
-		const shared = await awaitWithAbort(inFlightBytes, signal);
-		return shared ? shared.slice(0) : null;
+		if (inFlightBytes.priority === 'low') {
+			inFlightBytes.priority = undefined;
+		}
+		const shared = await awaitInFlightSnapshot(inFlightBytes, signal, onProgress);
+		if (shared) return shared.slice(0);
+		if (signal?.aborted || !inFlightBytes.skippedLowPriority) return null;
 	}
 	const recent = readRecentSnapshotBytes(versionedUrl);
 	if (recent) return recent;
@@ -1096,8 +1516,12 @@ export async function fetchCachedSnapshotBytes(
 			if (signal?.aborted) return null;
 			const afterShared = snapshotBytesInFlight.get(versionedUrl);
 			if (afterShared) {
-				const shared = await awaitWithAbort(afterShared, signal);
+				if (afterShared.priority === 'low') {
+					afterShared.priority = undefined;
+				}
+				const shared = await awaitInFlightSnapshot(afterShared, signal, onProgress);
 				if (shared) return shared.slice(0);
+				if (signal?.aborted || !afterShared.skippedLowPriority) return null;
 			}
 			const afterRecent = readRecentSnapshotBytes(versionedUrl);
 			if (afterRecent) return afterRecent;
@@ -1112,7 +1536,10 @@ export async function fetchCachedSnapshotBytes(
 		}
 	}
 
-	const shared = await awaitWithAbort(startSnapshotBytesFetch(versionedUrl, cache), signal);
+	if (signal?.aborted) return null;
+	const entry = startSnapshotBytesFetch(versionedUrl, cache, undefined, onProgress);
+	if (!entry) return null;
+	const shared = await awaitInFlightSnapshot(entry, signal, onProgress);
 	return shared ? shared.slice(0) : null;
 }
 
@@ -1125,8 +1552,9 @@ export function prefetchSnapshot(stateImageUrl: string): void {
 	task = (async () => {
 		const [manifest, cache] = await Promise.all([loadSnapshotManifest(), openSnapshotCache()]);
 		const { versionedUrl, hash } = resolveVersionedSnapshotUrl(stateImageUrl, manifest);
-		if (snapshotBytesInFlight.has(versionedUrl)) {
-			await snapshotBytesInFlight.get(versionedUrl);
+		const existing = snapshotBytesInFlight.get(versionedUrl);
+		if (existing) {
+			await existing.promise;
 			return;
 		}
 		if (readRecentSnapshotBytes(versionedUrl)) return;
@@ -1142,7 +1570,11 @@ export function prefetchSnapshot(stateImageUrl: string): void {
 			}
 			return;
 		}
-		await startSnapshotBytesFetch(versionedUrl, cache, 'low');
+		const entry = startSnapshotBytesFetch(versionedUrl, cache, 'low');
+		if (entry) {
+			entry.pinned = true;
+			await entry.promise;
+		}
 	})()
 		.catch(() => {
 			// Ignore speculative prefetch errors.

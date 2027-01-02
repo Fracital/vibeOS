@@ -2332,3 +2332,598 @@ export class Win16GuestCursorState {
 		return { handle, shapePa, image };
 	}
 }
+
+// Windows NT 3.51 runs winsrv.dll and gdisrv inside csrss.exe's user-mode address space rather
+// than win32k.sys at 0xa0000000, so NtLogicalCursorState cannot locate it. This mirrors Rust's
+// WinNt35CursorSuppressor (rust/crates/vibe-dev/src/mouse.rs): it locates NT 3.51 monochrome
+// CURSOR objects (rt=3 at +0x18, 32x64 at +0x28..+0x2c, hbmColor=0 at +0x38), matches their
+// 32x64 1bpp BMOBJ surfaces, decodes the unblanked cursor images, resolves gpcurLogCurrent/
+// gpcurPhysCurrent, and blanks both the system cursor bitmaps and gdisrv SimPointer active
+// 32x32 mask/color surfaces (leaving icons and psoSave untouched).
+function isValidNt35CursorRgba(rgba: Uint8Array): boolean {
+	if (rgba.length < 4 || (rgba.length & 3) !== 0) return false;
+	const total = rgba.length >>> 2;
+	let visible = 0;
+	let transparent = 0;
+	let opaqueBlack = 0;
+	for (let i = 0; i < rgba.length; i += 4) {
+		const r = rgba[i];
+		const g = rgba[i + 1];
+		const b = rgba[i + 2];
+		const a = rgba[i + 3];
+		if (a === 0) {
+			transparent++;
+		} else {
+			visible++;
+			if (r < 16 && g < 16 && b < 16 && a > 200) opaqueBlack++;
+		}
+	}
+	if (visible === 0 || transparent === 0) return false;
+	if (opaqueBlack * 4 >= total * 3) return false;
+	return true;
+}
+
+function decodeMonoAndXorCursor(
+	width: number,
+	height: number,
+	ldelta: number,
+	bytes: Uint8Array,
+	hotX: number,
+	hotY: number,
+	handle: number
+): Win16CursorImage | null {
+	if (width <= 0 || width > 256 || height < 2 || (height & 1) !== 0 || height > 512) return null;
+	const h = height >>> 1;
+	const stride = Math.abs(ldelta);
+	const minStride = (width + 7) >>> 3;
+	if (stride < minStride) return null;
+	const needed = stride * height;
+	if (bytes.length < needed) return null;
+	const rgba = new Uint8Array(width * h * 4);
+	const inverts = new Uint8Array(width * h);
+	for (let y = 0; y < h; y++) {
+		const andOff = y * stride;
+		const xorOff = (h + y) * stride;
+		for (let x = 0; x < width; x++) {
+			const bit = 0x80 >>> (x & 7);
+			const bi = x >>> 3;
+			const andBit = (bytes[andOff + bi] & bit) !== 0;
+			const xorBit = (bytes[xorOff + bi] & bit) !== 0;
+			const idx = y * width + x;
+			const pi = idx * 4;
+			if (!andBit && !xorBit) {
+				rgba[pi] = 0;
+				rgba[pi + 1] = 0;
+				rgba[pi + 2] = 0;
+				rgba[pi + 3] = 255;
+			} else if (!andBit && xorBit) {
+				rgba[pi] = 255;
+				rgba[pi + 1] = 255;
+				rgba[pi + 2] = 255;
+				rgba[pi + 3] = 255;
+			} else if (andBit && xorBit) {
+				rgba[pi] = 0;
+				rgba[pi + 1] = 0;
+				rgba[pi + 2] = 0;
+				rgba[pi + 3] = 255;
+				inverts[idx] = 1;
+			}
+		}
+	}
+	// Add a crisp white outline around inverted (XOR) pixels where neighboring pixels are transparent.
+	let hasInverts = false;
+	for (let i = 0; i < inverts.length; i++) {
+		if (inverts[i]) {
+			hasInverts = true;
+			break;
+		}
+	}
+	if (hasInverts) {
+		for (let y = 0; y < h; y++) {
+			for (let x = 0; x < width; x++) {
+				const idx = y * width + x;
+				if (rgba[idx * 4 + 3] !== 0) continue;
+				const nearInv =
+					(x > 0 && inverts[idx - 1] !== 0) ||
+					(x + 1 < width && inverts[idx + 1] !== 0) ||
+					(y > 0 && inverts[idx - width] !== 0) ||
+					(y + 1 < h && inverts[idx + width] !== 0);
+				if (nearInv) {
+					const pi = idx * 4;
+					rgba[pi] = 255;
+					rgba[pi + 1] = 255;
+					rgba[pi + 2] = 255;
+					rgba[pi + 3] = 255;
+				}
+			}
+		}
+	}
+	if (!isValidNt35CursorRgba(rgba)) return null;
+	const hx = Math.max(0, Math.min(width - 1, hotX));
+	const hy = Math.max(0, Math.min(h - 1, hotY));
+	return { handle: handle >>> 0, width, height: h, hotX: hx, hotY: hy, rgba, inverts };
+}
+
+export class WinNt35CursorState {
+	private readonly savedBitmaps = new Map<number, Uint8Array>();
+	private readonly simMaskChunks: [number, number][] = [];
+	private readonly simColorChunks: [number, number][] = [];
+	private csrssCr3 = 0;
+	private gpcurPairPa = -1;
+	private readonly cursorImages = new Map<number, Win16CursorImage>();
+	private activeCursorVa = 0;
+	private fallbackCursorVa = 0;
+	private suppressed = false;
+	private located = false;
+	private failedScans = 0;
+	private retryCooldown = 0;
+
+	reset(): void {
+		this.savedBitmaps.clear();
+		this.simMaskChunks.length = 0;
+		this.simColorChunks.length = 0;
+		this.csrssCr3 = 0;
+		this.gpcurPairPa = -1;
+		this.cursorImages.clear();
+		this.activeCursorVa = 0;
+		this.fallbackCursorVa = 0;
+		this.suppressed = false;
+		this.located = false;
+		this.failedScans = 0;
+		this.retryCooldown = 0;
+	}
+
+	isSuppressed(): boolean {
+		return this.suppressed && this.savedBitmaps.size > 0;
+	}
+
+	isLocated(): boolean {
+		return this.located;
+	}
+
+	blankedCount(): number {
+		return this.savedBitmaps.size;
+	}
+
+	activeCursorImage(): Win16CursorImage | null {
+		const va = this.activeCursorVa !== 0 ? this.activeCursorVa : this.fallbackCursorVa;
+		return this.cursorImages.get(va) ?? null;
+	}
+
+	restore(ram: Uint8Array): number {
+		let restored = 0;
+		for (const [pa, orig] of this.savedBitmaps) {
+			if (pa >= 0 && pa + orig.length <= ram.length) {
+				ram.set(orig, pa);
+				restored++;
+			}
+		}
+		this.savedBitmaps.clear();
+		this.simMaskChunks.length = 0;
+		this.simColorChunks.length = 0;
+		this.csrssCr3 = 0;
+		this.gpcurPairPa = -1;
+		this.cursorImages.clear();
+		this.activeCursorVa = 0;
+		this.fallbackCursorVa = 0;
+		this.suppressed = false;
+		this.located = false;
+		return restored;
+	}
+
+	// Walks cpuCr3 (32-bit non-PAE paging, used by Windows NT 3.51) to find the 4 KiB
+	// page-table page mapping va to pa. Rejects 4 MiB PSE pages.
+	private findPtForVaPa(ram: Uint8Array, cpuCr3: number, va: number, pa: number): number {
+		if (cpuCr3 === 0) return -1;
+		const pdPa = (cpuCr3 & ~0xfff) >>> 0;
+		const pdeOff = pdPa + ((va >>> 22) << 2);
+		if (pdeOff < 0 || pdeOff + 4 > ram.length) return -1;
+		const pde = rd32(ram, pdeOff);
+		if ((pde & 1) === 0 || (pde & 0x80) !== 0) return -1;
+		const ptPa = (pde & ~0xfff) >>> 0;
+		if (ptPa + 0x1000 > ram.length) return -1;
+		const pteOff = ptPa + (((va >>> 12) & 0x3ff) << 2);
+		const pte = rd32(ram, pteOff);
+		const wantFrame = (pa & ~0xfff) >>> 0;
+		if ((pte & 1) !== 0 && ((pte & ~0xfff) >>> 0) === wantFrame) return ptPa;
+		return -1;
+	}
+
+	// Resolves the 4 KiB page-table page mapping (va -> pa) using cached csrssCr3, cpuCr3, or any
+	// self-mapped 32-bit non-PAE NT Page Directory (pde[0x300] & ~0xfff == pdPa).
+	private findPtForVaPaAnyNtCr3(ram: Uint8Array, cpuCr3: number, va: number, pa: number): number {
+		if (this.csrssCr3 !== 0) {
+			const pt = this.findPtForVaPa(ram, this.csrssCr3, va, pa);
+			if (pt >= 0) return pt;
+		}
+		if (cpuCr3 !== 0) {
+			const pt = this.findPtForVaPa(ram, cpuCr3, va, pa);
+			if (pt >= 0) {
+				this.csrssCr3 = (cpuCr3 & ~0xfff) >>> 0;
+				return pt;
+			}
+		}
+		for (let pdPa = 0; pdPa + 0x1000 <= ram.length; pdPa += 0x1000) {
+			const pde768 = rd32(ram, pdPa + 0xc00);
+			if ((pde768 & 1) !== 0 && ((pde768 & ~0xfff) >>> 0) === pdPa) {
+				const pt = this.findPtForVaPa(ram, pdPa, va, pa);
+				if (pt >= 0) {
+					this.csrssCr3 = pdPa;
+					return pt;
+				}
+			}
+		}
+		return -1;
+	}
+
+	private readSurfaceVa(ram: Uint8Array, cpuCr3: number, va: number, pa: number, len: number): Uint8Array | null {
+		if (pa < 0 || pa >= ram.length || len <= 0) return null;
+		const pageOff = pa & 0xfff;
+		if (pageOff + len <= 0x1000 && pa + len <= ram.length) {
+			return ram.slice(pa, pa + len);
+		}
+		const ptPa = this.findPtForVaPaAnyNtCr3(ram, cpuCr3, va, pa);
+		if (ptPa < 0) return null;
+		const startPte = (va >>> 12) & 0x3ff;
+		const out = new Uint8Array(len);
+		let written = 0;
+		let rem = len;
+		let curOff = pageOff;
+		let step = 0;
+		while (rem > 0) {
+			const idx = startPte + step;
+			if (idx >= 1024) return null;
+			const pte = rd32(ram, ptPa + (idx << 2));
+			if ((pte & 1) === 0) return null;
+			const frame = (pte & ~0xfff) >>> 0;
+			const chunkLen = Math.min(rem, 0x1000 - curOff);
+			const chunkPa = frame + curOff;
+			if (chunkPa + chunkLen > ram.length) return null;
+			out.set(ram.subarray(chunkPa, chunkPa + chunkLen), written);
+			written += chunkLen;
+			rem -= chunkLen;
+			curOff = 0;
+			step++;
+		}
+		return out;
+	}
+
+	private reverseMapUserFrames(ram: Uint8Array, cr3: number, targetFrames: Set<number>): Map<number, number> {
+		const out = new Map<number, number>();
+		if (cr3 === 0 || targetFrames.size === 0) return out;
+		const pdPa = (cr3 & ~0xfff) >>> 0;
+		if (pdPa + 0x1000 > ram.length) return out;
+		for (let pdeIdx = 0; pdeIdx < 512; pdeIdx++) {
+			const pde = rd32(ram, pdPa + (pdeIdx << 2));
+			if ((pde & 1) === 0 || (pde & 0x80) !== 0) continue;
+			const ptPa = (pde & ~0xfff) >>> 0;
+			if (ptPa + 0x1000 > ram.length) continue;
+			for (let pteIdx = 0; pteIdx < 1024; pteIdx++) {
+				const pte = rd32(ram, ptPa + (pteIdx << 2));
+				if ((pte & 1) === 0) continue;
+				const frame = (pte & ~0xfff) >>> 0;
+				if (targetFrames.has(frame) && !out.has(frame)) {
+					out.set(frame, (((pdeIdx << 22) | (pteIdx << 12)) >>> 0));
+				}
+			}
+		}
+		return out;
+	}
+
+	private refreshActiveCursor(ram: Uint8Array): void {
+		if (this.gpcurPairPa < 0 || this.gpcurPairPa + 8 > ram.length) return;
+		const logVa = rd32(ram, this.gpcurPairPa);
+		const physVa = rd32(ram, this.gpcurPairPa + 4);
+		if (physVa !== 0 && this.cursorImages.has(physVa)) {
+			this.activeCursorVa = physVa;
+		} else if (logVa !== 0 && this.cursorImages.has(logVa)) {
+			this.activeCursorVa = logVa;
+		} else if (this.activeCursorVa === 0) {
+			this.activeCursorVa = this.fallbackCursorVa;
+		}
+	}
+
+	private blankSurfaceVa(
+		ram: Uint8Array,
+		cpuCr3: number,
+		va: number,
+		pa: number,
+		len: number,
+		split: number,
+		fillA: number,
+		fillB: number
+	): [number, number][] | null {
+		if (pa < 0 || pa >= ram.length || len <= 0) return null;
+		const pageOff = pa & 0xfff;
+		if (pageOff + len <= 0x1000 && pa + len <= ram.length) {
+			if (!this.savedBitmaps.has(pa)) {
+				this.savedBitmaps.set(pa, ram.slice(pa, pa + len));
+			}
+			const aLen = Math.min(split, len);
+			if (aLen > 0) ram.fill(fillA, pa, pa + aLen);
+			if (aLen < len) ram.fill(fillB, pa + aLen, pa + len);
+			return [[pa, len]];
+		}
+		const ptPa = this.findPtForVaPaAnyNtCr3(ram, cpuCr3, va, pa);
+		if (ptPa < 0) return null;
+		const startPte = (va >>> 12) & 0x3ff;
+		const chunks: [number, number, number][] = [];
+		let rem = len;
+		let offInBuf = 0;
+		let curOffInPage = pageOff;
+		let pteStep = 0;
+		while (rem > 0) {
+			const idx = startPte + pteStep;
+			if (idx >= 1024) return null;
+			const pte = rd32(ram, ptPa + (idx << 2));
+			if ((pte & 1) === 0) return null;
+			const frame = (pte & ~0xfff) >>> 0;
+			const chunkLen = Math.min(rem, 0x1000 - curOffInPage);
+			const chunkPa = frame + curOffInPage;
+			if (chunkPa + chunkLen > ram.length) return null;
+			chunks.push([chunkPa, offInBuf, chunkLen]);
+			rem -= chunkLen;
+			offInBuf += chunkLen;
+			curOffInPage = 0;
+			pteStep++;
+		}
+		const out: [number, number][] = [];
+		for (const [chunkPa, bufOff, chunkLen] of chunks) {
+			if (!this.savedBitmaps.has(chunkPa)) {
+				this.savedBitmaps.set(chunkPa, ram.slice(chunkPa, chunkPa + chunkLen));
+			}
+			for (let k = 0; k < chunkLen; k++) {
+				ram[chunkPa + k] = bufOff + k < split ? fillA : fillB;
+			}
+			out.push([chunkPa, chunkLen]);
+		}
+		return out;
+	}
+
+	// Synchronizes NT 3.51 csrss.exe cursor bitmap blanking with hostDomCursorActive.
+	sync(ram: Uint8Array, cpuCr3: number, hostDomCursorActive: boolean): number {
+		if (!hostDomCursorActive) {
+			return this.restore(ram);
+		}
+		const cr3 = cpuCr3 >>> 0;
+		if (cr3 === 0 || ram.length > 512 * 1024 * 1024 || ram.length < 4096) {
+			return 0;
+		}
+		if (this.suppressed && this.savedBitmaps.size > 0) {
+			for (const [chunkPa, chunkLen] of this.simMaskChunks) {
+				if (chunkPa + chunkLen <= ram.length) {
+					let dirty = false;
+					for (let k = 0; k < chunkLen; k++) {
+						if (ram[chunkPa + k] !== 0xff) {
+							dirty = true;
+							break;
+						}
+					}
+					if (dirty) ram.fill(0xff, chunkPa, chunkPa + chunkLen);
+				}
+			}
+			for (const [chunkPa, chunkLen] of this.simColorChunks) {
+				if (chunkPa + chunkLen <= ram.length) {
+					let dirty = false;
+					for (let k = 0; k < chunkLen; k++) {
+						if (ram[chunkPa + k] !== 0x00) {
+							dirty = true;
+							break;
+						}
+					}
+					if (dirty) ram.fill(0x00, chunkPa, chunkPa + chunkLen);
+				}
+			}
+			this.refreshActiveCursor(ram);
+			return this.savedBitmaps.size;
+		}
+		if (this.failedScans >= 4) return 0;
+		if (this.retryCooldown > 0) {
+			this.retryCooldown--;
+			return 0;
+		}
+
+		const bm64ByHandle = new Map<number, [number, number][]>();
+		const cursorMaskHandles = new Set<number>();
+		const cursorObjs: [number, number, number, number, number][] = [];
+		const simMasks: [number, number, number][] = [];
+		const simColors: [number, number, number, number][] = [];
+
+		const aligned = (ram.byteOffset & 3) === 0;
+		const u32 = aligned ? new Uint32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2) : null;
+		const limit = ram.length - (0x54 + 128);
+		let i = 0x28;
+		while (i <= limit) {
+			if ((i & 0xfff) === 0 && i + 4096 <= ram.length) {
+				let allZero = true;
+				if (u32) {
+					const ws = i >>> 2;
+					for (let k = 0; k < 1024; k++) {
+						if (u32[ws + k] !== 0) {
+							allZero = false;
+							break;
+						}
+					}
+				} else {
+					for (let k = 0; k < 4096; k++) {
+						if (ram[i + k] !== 0) {
+							allZero = false;
+							break;
+						}
+					}
+				}
+				if (allZero) {
+					i += 4096;
+					continue;
+				}
+			}
+			const w = u32 ? u32[i >>> 2] : rd32(ram, i);
+			if (w !== 32) {
+				i += 4;
+				continue;
+			}
+			const h = u32 ? u32[(i + 4) >>> 2] : rd32(ram, i + 4);
+			if (h === 64) {
+				// Candidate 1: 32x64 1bpp BMOBJ header at i (-0x1c = hsurf, +0x54 = bits)
+				const cj = u32 ? u32[(i + 8) >>> 2] : rd32(ram, i + 8);
+				if (cj === 256 && i + 0x54 < ram.length) {
+					const pvBits = u32 ? u32[(i + 12) >>> 2] : rd32(ram, i + 12);
+					const pvScan0 = u32 ? u32[(i + 16) >>> 2] : rd32(ram, i + 16);
+					const lDelta = u32 ? u32[(i + 20) >>> 2] : rd32(ram, i + 20);
+					const iFmt = u32 ? u32[(i + 28) >>> 2] : rd32(ram, i + 28);
+					if (lDelta === 4 && iFmt === 1 && pvBits !== 0 && pvBits === pvScan0) {
+						const hsurf = u32 ? u32[(i - 0x1c) >>> 2] : rd32(ram, i - 0x1c);
+						if (hsurf !== 0) {
+							let list = bm64ByHandle.get(hsurf);
+							if (!list) {
+								list = [];
+								bm64ByHandle.set(hsurf, list);
+							}
+							list.push([pvBits, i + 0x54]);
+						}
+					}
+				}
+				// Candidate 2: NT 3.51 monochrome CURSOR object (+0x18 = rt(3), +0x28 = cx(32),
+				// +0x2c = cy(64), +0x34 = hbmMask, +0x38 = hbmColor(0)).
+				if (i + 0x14 <= ram.length) {
+					const rt = u32 ? u32[(i - 0x10) >>> 2] : rd32(ram, i - 0x10);
+					const flags = u32 ? u32[(i - 0x0c) >>> 2] : rd32(ram, i - 0x0c);
+					const hbmMask = u32 ? u32[(i + 0x0c) >>> 2] : rd32(ram, i + 0x0c);
+					const hbmColor = u32 ? u32[(i + 0x10) >>> 2] : rd32(ram, i + 0x10);
+					if (rt === 3 && (flags & ~0xff) === 0 && hbmMask !== 0 && hbmColor === 0) {
+						cursorMaskHandles.add(hbmMask);
+						const ocrId = u32 ? u32[(i - 0x08) >>> 2] : rd32(ram, i - 0x08);
+						const hxRaw = rd16(ram, i + 0x08);
+						const hyRaw = rd16(ram, i + 0x0a);
+						const hotX = hxRaw >= 0x8000 ? hxRaw - 0x10000 : hxRaw;
+						const hotY = hyRaw >= 0x8000 ? hyRaw - 0x10000 : hyRaw;
+						cursorObjs.push([i - 0x28, ocrId, hbmMask, hotX, hotY]);
+					}
+				}
+			} else if (h === 32) {
+				// Candidate 3: gdisrv SimPointer active 32x32 BMOBJ (hdev == 0)
+				const cj = u32 ? u32[(i + 8) >>> 2] : rd32(ram, i + 8);
+				if (
+					(cj === 128 || cj === 512 || cj === 1024 || cj === 2048 || cj === 3072 || cj === 4096) &&
+					i + 0x54 < ram.length
+				) {
+					const pvBits = u32 ? u32[(i + 12) >>> 2] : rd32(ram, i + 12);
+					const pvScan0 = u32 ? u32[(i + 16) >>> 2] : rd32(ram, i + 16);
+					const lDelta = u32 ? u32[(i + 20) >>> 2] : rd32(ram, i + 20);
+					const iFmt = u32 ? u32[(i + 28) >>> 2] : rd32(ram, i + 28);
+					const hdev = u32 ? u32[(i - 0x08) >>> 2] : rd32(ram, i - 0x08);
+					if (hdev === 0 && pvBits !== 0 && pvBits === pvScan0 && lDelta > 0 && lDelta * 32 === cj) {
+						const hsurf = u32 ? u32[(i - 0x1c) >>> 2] : rd32(ram, i - 0x1c);
+						if (hsurf !== 0) {
+							if (cj === 128 && lDelta === 4 && iFmt === 1) {
+								simMasks.push([hsurf, pvBits, i + 0x54]);
+							} else if (iFmt >= 1 && iFmt <= 6) {
+								simColors.push([hsurf, pvBits, i + 0x54, cj]);
+							}
+						}
+					}
+				}
+			}
+			i += 4;
+		}
+
+		const matchedBits: [number, number][] = [];
+		for (const hbm of cursorMaskHandles) {
+			const pas = bm64ByHandle.get(hbm);
+			if (pas) {
+				for (let k = 0; k < pas.length; k++) matchedBits.push(pas[k]);
+			}
+		}
+		if (matchedBits.length < 3) {
+			this.failedScans++;
+			this.retryCooldown = 120 * (1 << Math.min(this.failedScans, 3));
+			return 0;
+		}
+
+		// Resolve csrss.exe CR3 and decode authentic unblanked cursor bitmaps before blanking RAM.
+		const [firstVa, firstPa] = matchedBits[0];
+		this.findPtForVaPaAnyNtCr3(ram, cr3, firstVa, firstPa);
+		if (this.csrssCr3 !== 0) {
+			const targetFrames = new Set<number>();
+			for (const [curPa] of cursorObjs) targetFrames.add((curPa & ~0xfff) >>> 0);
+			const frameToVa = this.reverseMapUserFrames(ram, this.csrssCr3, targetFrames);
+			this.cursorImages.clear();
+			this.fallbackCursorVa = 0;
+			for (const [curPa, ocrId, hbmMask, hotX, hotY] of cursorObjs) {
+				const pageVa = frameToVa.get((curPa & ~0xfff) >>> 0);
+				if (pageVa === undefined) continue;
+				const curVa = (pageVa | (curPa & 0xfff)) >>> 0;
+				const pas = bm64ByHandle.get(hbmMask);
+				if (!pas || pas.length === 0) continue;
+				const [pvBits, bitsPa] = pas[0];
+				const raw = this.readSurfaceVa(ram, cr3, pvBits, bitsPa, 256);
+				if (!raw) continue;
+				const decoded = decodeMonoAndXorCursor(32, 64, 4, raw, hotX, hotY, curVa);
+				if (decoded) {
+					this.cursorImages.set(curVa, decoded);
+					if (ocrId === 32512 || this.fallbackCursorVa === 0) {
+						this.fallbackCursorVa = curVa;
+					}
+				}
+			}
+			this.gpcurPairPa = -1;
+			if (this.cursorImages.size > 0) {
+				const scanEnd = ram.length - 8;
+				let bestPa = -1;
+				let bestScore = 0;
+				for (let p = 0; p <= scanEnd; p += 4) {
+					const a = u32 ? u32[p >>> 2] : rd32(ram, p);
+					if (a === 0 || !this.cursorImages.has(a)) continue;
+					const b = u32 ? u32[(p + 4) >>> 2] : rd32(ram, p + 4);
+					if (a !== b) continue;
+					const isCur = (off: number): boolean =>
+						off >= 0 && off + 4 <= ram.length && this.cursorImages.has(u32 ? u32[off >>> 2] : rd32(ram, off));
+					// Skip cursor lookup tables such as winsrv's 8-entry hit-test border table.
+					if (!isCur(p - 4) && !isCur(p + 8) && !isCur(p + 12)) {
+						const score = a === this.fallbackCursorVa ? 2 : 1;
+						if (score > bestScore) {
+							bestPa = p;
+							bestScore = score;
+							if (score === 2) break;
+						}
+					}
+				}
+				this.gpcurPairPa = bestPa;
+				this.refreshActiveCursor(ram);
+			}
+		}
+
+		let count = 0;
+		for (const [pvBits, bitsPa] of matchedBits) {
+			if (this.blankSurfaceVa(ram, cr3, pvBits, bitsPa, 256, 128, 0xff, 0x00)) {
+				count++;
+			}
+		}
+		this.simMaskChunks.length = 0;
+		this.simColorChunks.length = 0;
+		for (const [maskHsurf, maskVa, maskPa] of simMasks) {
+			const maskChunks = this.blankSurfaceVa(ram, cr3, maskVa, maskPa, 128, 128, 0xff, 0xff);
+			if (maskChunks) {
+				for (const c of maskChunks) this.simMaskChunks.push(c);
+				count++;
+			}
+			const maskIdx = maskHsurf >>> 16;
+			const maskLo = maskHsurf & 0xffff;
+			if (maskIdx > 0) {
+				const wantColorHsurf = (((maskIdx - 1) << 16) | maskLo) >>> 0;
+				for (const [colorHsurf, colorVa, colorPa, cj] of simColors) {
+					if (colorHsurf === wantColorHsurf) {
+						const colorChunks = this.blankSurfaceVa(ram, cr3, colorVa, colorPa, cj, 0, 0x00, 0x00);
+						if (colorChunks) {
+							for (const c of colorChunks) this.simColorChunks.push(c);
+							count++;
+						}
+					}
+				}
+			}
+		}
+		this.located = true;
+		this.suppressed = count > 0;
+		return count;
+	}
+}

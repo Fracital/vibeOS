@@ -1234,3 +1234,170 @@ test('vibeDosWorkerEntry reportNtLogicalCursor records CR3 while halted in ntosk
 	assert.match(nudgeMatch[0], /machine\.memory\.pushPs2MousePacket\(1, 0, 0\)/);
 	assert.match(nudgeMatch[0], /!machine\.isWin32kMouseActive\(\)/);
 });
+
+test('WinNt35CursorState decodes active cursor image, blanks system cursors and SimPointer surfaces, ignores icons/psoSave, re-blanks dirty SimPointer, and restores', async () => {
+	const { WinNt35CursorState } = await import('./core/guestCursorState.ts');
+	const ram = new Uint8Array(128 * 1024);
+
+	const writeBm64 = (base, hsurf, hdev, andFill, xorFill) => {
+		writeI32(ram, base - 0x1c, hsurf);
+		writeI32(ram, base - 0x08, hdev);
+		writeI32(ram, base, 32);
+		writeI32(ram, base + 4, 64);
+		writeI32(ram, base + 8, 256);
+		writeI32(ram, base + 12, 0x00250000 + base);
+		writeI32(ram, base + 16, 0x00250000 + base);
+		writeI32(ram, base + 20, 4);
+		writeI32(ram, base + 24, 2);
+		writeI32(ram, base + 28, 1);
+		ram.fill(andFill, base + 0x54, base + 0x54 + 128);
+		ram.fill(xorFill, base + 0x54 + 128, base + 0x54 + 256);
+	};
+	const writeCursorObj = (base, lpname, hbmMask, hbmColor) => {
+		writeI32(ram, base - 0x10, 3); // RT_CURSOR
+		writeI32(ram, base - 0x0c, 1); // flags
+		writeI32(ram, base - 0x08, lpname);
+		writeI32(ram, base, 32);
+		writeI32(ram, base + 4, 64);
+		writeI16(ram, base + 0x08, 1); // hotX
+		writeI16(ram, base + 0x0a, 2); // hotY
+		writeI32(ram, base + 0x0c, hbmMask);
+		writeI32(ram, base + 0x10, hbmColor);
+	};
+
+	const pdPa = 0x10000;
+	const ptPa = 0x9000;
+	const userPtPa = 0xb000;
+	const curBases = [0x1000, 0x1400, 0x1800];
+	const handles = [0x00bc0414, 0x00680494, 0x00630494];
+	const curVaBase = 0x00403000;
+
+	// Map user page 0x00403000 -> physical page 0x3000 (holds the 3 CURSOR objects).
+	writeI32(ram, pdPa + (curVaBase >>> 22) * 4, userPtPa | 0x67);
+	writeI32(ram, userPtPa + ((curVaBase >>> 12) & 0x3ff) * 4, 0x3000 | 0x67);
+	// Map 0x00251000 -> physical page 0x1000 so csrssCr3 discovery resolves matched bm64 surfaces.
+	writeI32(ram, pdPa + (0x00251000 >>> 22) * 4, ptPa | 0x67);
+	writeI32(ram, ptPa + ((0x00251000 >>> 12) & 0x3ff) * 4, 0x1000 | 0x67);
+	// Self-map PDE[0x300] so Idle CR3 lookup works even if cpuCr3 is a different directory.
+	writeI32(ram, pdPa + 0xc00, pdPa | 0x63);
+
+	for (let idx = 0; idx < curBases.length; idx++) {
+		writeBm64(curBases[idx], handles[idx], 0x00254f28, 0x3f, 0x40);
+		writeCursorObj(0x3028 + idx * 0x80, idx === 0 ? 32512 : 32512 + idx, handles[idx], 0);
+	}
+	// gpcurLogCurrent/gpcurPhysCurrent pair pointing to arrow cursor object at 0x00403000.
+	const arrowCurVa = curVaBase;
+	const gpcurPairPa = 0x8000;
+	writeI32(ram, gpcurPairPa, arrowCurVa);
+	writeI32(ram, gpcurPairPa + 4, arrowCurVa);
+
+	// 1 color icon (hbmColor != 0): MUST NOT be blanked.
+	const iconBmBase = 0x1c00;
+	writeBm64(iconBmBase, 0x00750394, 0x00254f28, 0xaa, 0x55);
+	writeCursorObj(0x3328, 32513, 0x00750394, 0x00760394);
+
+	// SimPointer psoColor crossing a 4 KiB boundary into non-contiguous page 0xA000.
+	const simColorBase = 0x4a50;
+	const simColorVa = 0x00267aa4;
+	const simColorPage1 = 0xa000;
+	writeI32(ram, pdPa + (simColorVa >>> 22) * 4, ptPa | 0x67);
+	const pteIdx = (simColorVa >>> 12) & 0x3ff;
+	writeI32(ram, ptPa + pteIdx * 4, 0x4000 | 0x67);
+	writeI32(ram, ptPa + (pteIdx + 1) * 4, simColorPage1 | 0x67);
+	writeI32(ram, simColorBase - 0x1c, 0x00880094);
+	writeI32(ram, simColorBase - 0x08, 0);
+	writeI32(ram, simColorBase, 32);
+	writeI32(ram, simColorBase + 4, 32);
+	writeI32(ram, simColorBase + 8, 4096);
+	writeI32(ram, simColorBase + 12, simColorVa);
+	writeI32(ram, simColorBase + 16, simColorVa);
+	writeI32(ram, simColorBase + 20, 128);
+	writeI32(ram, simColorBase + 28, 6);
+	ram.fill(0xcc, simColorBase + 0x54, 0x5000);
+	ram.fill(0xdd, simColorPage1, simColorPage1 + 0xaa4);
+	ram.fill(0xee, 0x5000, 0x5100); // unrelated adjacent page
+
+	// SimPointer psoMask
+	const simMaskBase = 0x6000;
+	writeI32(ram, simMaskBase - 0x1c, 0x00890094);
+	writeI32(ram, simMaskBase - 0x08, 0);
+	writeI32(ram, simMaskBase, 32);
+	writeI32(ram, simMaskBase + 4, 32);
+	writeI32(ram, simMaskBase + 8, 128);
+	writeI32(ram, simMaskBase + 12, 0x00268b24);
+	writeI32(ram, simMaskBase + 16, 0x00268b24);
+	writeI32(ram, simMaskBase + 20, 4);
+	writeI32(ram, simMaskBase + 28, 1);
+	ram.fill(0x1f, simMaskBase + 0x54, simMaskBase + 0x54 + 128);
+
+	// SimPointer psoSave: MUST NOT be blanked.
+	const simSaveBase = 0x7000;
+	writeI32(ram, simSaveBase - 0x1c, 0x008a0094);
+	writeI32(ram, simSaveBase - 0x08, 0);
+	writeI32(ram, simSaveBase, 32);
+	writeI32(ram, simSaveBase + 4, 32);
+	writeI32(ram, simSaveBase + 8, 4096);
+	writeI32(ram, simSaveBase + 12, 0x00268c24);
+	writeI32(ram, simSaveBase + 16, 0x00268c24);
+	writeI32(ram, simSaveBase + 20, 128);
+	writeI32(ram, simSaveBase + 28, 6);
+	ram.fill(0x80, simSaveBase + 0x54, simSaveBase + 0x54 + 4096);
+
+	const st = new WinNt35CursorState();
+	// Real mode (cr3 == 0) must skip immediately.
+	assert.equal(st.sync(ram, 0, true), 0);
+	assert.equal(st.isSuppressed(), false);
+
+	// Paged mode blanks 3 system cursors + psoMask + psoColor = 5 surfaces.
+	// Pass a non-csrss Idle CR3 (0x12000) to also test self-mapped NT PD discovery.
+	const count = st.sync(ram, 0x12000, true);
+	assert.equal(count, 5);
+	assert.equal(st.isSuppressed(), true);
+	const img = st.activeCursorImage();
+	assert.ok(img, 'should decode authentic unblanked NT 3.51 cursor image');
+	assert.equal(img.width, 32);
+	assert.equal(img.height, 32);
+	assert.equal(img.hotX, 1);
+	assert.equal(img.hotY, 2);
+	assert.equal(hasVisibleCursorPixels(img.rgba), true);
+
+	for (const b of curBases) {
+		assert.ok(ram.subarray(b + 0x54, b + 0x54 + 128).every((x) => x === 0xff));
+		assert.ok(ram.subarray(b + 0x54 + 128, b + 0x54 + 256).every((x) => x === 0x00));
+	}
+	assert.ok(ram.subarray(simMaskBase + 0x54, simMaskBase + 0x54 + 128).every((x) => x === 0xff));
+	assert.ok(ram.subarray(simColorBase + 0x54, 0x5000).every((x) => x === 0x00));
+	assert.ok(ram.subarray(simColorPage1, simColorPage1 + 0xaa4).every((x) => x === 0x00));
+	assert.ok(ram.subarray(0x5000, 0x5100).every((x) => x === 0xee));
+	assert.ok(ram.subarray(iconBmBase + 0x54, iconBmBase + 0x54 + 128).every((x) => x === 0xaa));
+	assert.ok(ram.subarray(simSaveBase + 0x54, simSaveBase + 0x54 + 4096).every((x) => x === 0x80));
+
+	// Subsequent sync re-blanks dirty SimPointer surfaces if gdisrv overwrites them.
+	ram[simMaskBase + 0x54] = 0x77;
+	ram[simColorBase + 0x54] = 0x99;
+	assert.equal(st.sync(ram, 0x12000, true), 6);
+	assert.equal(ram[simMaskBase + 0x54], 0xff);
+	assert.equal(ram[simColorBase + 0x54], 0x00);
+
+	// Restore brings back all 6 saved chunks cleanly.
+	assert.equal(st.sync(ram, 0x12000, false), 6);
+	assert.equal(st.isSuppressed(), false);
+	for (const b of curBases) {
+		assert.ok(ram.subarray(b + 0x54, b + 0x54 + 128).every((x) => x === 0x3f));
+		assert.ok(ram.subarray(b + 0x54 + 128, b + 0x54 + 256).every((x) => x === 0x40));
+	}
+	assert.ok(ram.subarray(simMaskBase + 0x54, simMaskBase + 0x54 + 128).every((x) => x === 0x1f));
+	assert.ok(ram.subarray(simColorBase + 0x54, 0x5000).every((x) => x === 0xcc));
+	assert.ok(ram.subarray(simColorPage1, simColorPage1 + 0xaa4).every((x) => x === 0xdd));
+});
+
+test('vibeDosWorkerEntry wires winnt35CursorState and passes machine.cpu to restoreWin16Cursors', async () => {
+	const { readFileSync } = await import('node:fs');
+	const workerSrc = readFileSync(new URL('../../dos/vibeDosWorkerEntry.ts', import.meta.url), 'utf8');
+	const win16Fn = workerSrc.match(/private reportWin16CursorImage\([\s\S]*?\n\t\}/);
+	assert.ok(win16Fn, 'reportWin16CursorImage not found');
+	assert.match(win16Fn[0], /this\.win16CursorState\.restoreWin16Cursors\(ram,\s*machine\.cpu\)/);
+	assert.match(workerSrc, /this\.winnt35CursorState\.sync\(/);
+	assert.match(workerSrc, /this\.winnt35CursorState\.restore\(/);
+	assert.match(workerSrc, /this\.postWinNt35CursorImage\(\)/);
+});
