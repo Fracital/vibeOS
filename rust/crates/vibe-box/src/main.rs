@@ -169,6 +169,12 @@ fn is_edge_vext_spec(spec: &str) -> bool {
 			| "reactos"
 			| "msdos"
 			| "drdos9"
+			| "pc86dos"
+			| "cpm386"
+			| "bl3-5"
+			| "elks-hd32-fat"
+			| "openbsd"
+			| "freebsd"
 	)
 }
 

@@ -466,6 +466,12 @@ const PAGES_ELI_GIFT_EXTENTS: ReadonlySet<string> = new Set([
 	'reactos',
 	'msdos',
 	'drdos9',
+	'pc86dos',
+	'cpm386',
+	'bl3-5',
+	'elks-hd32-fat',
+	'openbsd',
+	'freebsd',
 ]);
 const edgeExtentUrl = (osId: string): string => {
 	if (PAGES_ELI_GIFT_EXTENTS.has(osId)) {
@@ -2405,10 +2411,25 @@ export class VibeBoxStore {
 							norm.id === 'vibedos-winnt4' ||
 							norm.id === 'vibedos-reactos' ||
 							norm.id === 'vibedos-msdos622' ||
-							norm.id === 'vibedos-drdos') &&
+							norm.id === 'vibedos-drdos' ||
+							norm.id === 'vibedos-basiclinux' ||
+							norm.id === 'vibedos-elks' ||
+							norm.id === 'vibedos-openbsd' ||
+							norm.id === 'vibedos-freebsd') &&
 						(norm.storage.hda.url !== def.storage.hda.url || norm.storage.hda.size !== def.storage.hda.size)
 					) {
 						norm.storage.hda = { ...def.storage.hda };
+						migrated = true;
+					}
+					if (
+						def?.storage.fda &&
+						norm.storage.fda &&
+						norm.storage.fda.source === 'remote' &&
+						norm.storage.fda.label === def.storage.fda.label &&
+						(norm.id === 'vibedos-86dos' || norm.id === 'vibedos-cpm386') &&
+						(norm.storage.fda.url !== def.storage.fda.url || norm.storage.fda.size !== def.storage.fda.size)
+					) {
+						norm.storage.fda = { ...def.storage.fda };
 						migrated = true;
 					}
 					loaded.push(norm);
