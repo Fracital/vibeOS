@@ -3220,9 +3220,7 @@ impl KvmEngine {
 		} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
 			(hw.vga.width as u32, hw.vga.height as u32)
 		} else {
-			let w = (hw.vga.text_cols as u32 * 8).max(640);
-			let h = (hw.vga.text_rows as u32 * 16).max(400);
-			(w, h)
+			hw.vga.text_pixel_size()
 		}
 	}
 

@@ -5777,10 +5777,7 @@ impl Machine {
 			} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
 				(hw.vga.width as u32, hw.vga.height as u32)
 			} else {
-				(
-					(hw.vga.text_cols as u32 * 8).max(640),
-					(hw.vga.text_rows as u32 * 16).max(400),
-				)
+				hw.vga.text_pixel_size()
 			};
 		}
 		if !self.cpu.sys.protected() && !hw.svga.is_enabled() && hw.vga.is_text_mode() {
@@ -5865,9 +5862,7 @@ impl Machine {
 		} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
 			(hw.vga.width as u32, hw.vga.height as u32)
 		} else {
-			let w = (hw.vga.text_cols as u32 * 8).max(640);
-			let h = (hw.vga.text_rows as u32 * 16).max(400);
-			(w, h)
+			hw.vga.text_pixel_size()
 		}
 	}
 
@@ -7441,7 +7436,7 @@ mod tests {
 		}
 		assert!(restored.cpu.sys.halted);
 		assert_eq!(restored.cpu.gpr[0] as u32, vibe_io::hid::vmmouse::VMMOUSE_LEFT_BUTTON);
-		assert_eq!(restored.cpu.gpr[3] as u32, vibe_io::hid::scale_to_vmmouse_coord(250.0, 640) as u32);
+		assert_eq!(restored.cpu.gpr[3] as u32, vibe_io::hid::scale_to_vmmouse_coord(250.0, 720) as u32);
 		assert_eq!(restored.cpu.gpr[1] as u32, vibe_io::hid::scale_to_vmmouse_coord(150.0, 400) as u32);
 		assert_eq!(restored.cpu.gpr[2] as u32, 0);
 	}

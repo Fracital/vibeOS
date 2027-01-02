@@ -2719,8 +2719,8 @@ mod tests {
 		let (_, _, cx, dx) = call_int33(&mut m, 0x0003, 0, 0, 0);
 		assert_eq!((cx, dx), (160, 80));
 
-		// Move via host absolute pointer (center of 640x400 -> ~320x100 in 640x200 virtual space) with left click
-		m.mouse_move_abs(320.0, 200.0, 1);
+		// Move via host absolute pointer (center of 720x400 9-dot text mode -> ~320x100 in 640x200 virtual space) with left click
+		m.mouse_move_abs(360.0, 200.0, 1);
 		let (_, buttons, mx, my) = call_int33(&mut m, 0x0003, 0, 0, 0);
 		assert_eq!(buttons, 1);
 		assert!((mx as i32 - 320).abs() <= 1, "expected ~320, got {mx}");
@@ -2732,8 +2732,8 @@ mod tests {
 		assert_eq!(press_cnt, 1);
 		assert_eq!((px, py), (mx, my));
 
-		// Release button and check AX=0006
-		m.mouse_move_abs(480.0, 300.0, 0);
+		// Release button at 3/4 of 720x400 (540, 300) and check AX=0006 -> ~480x150
+		m.mouse_move_abs(540.0, 300.0, 0);
 		let (btn_mask_r, rel_cnt, rx, ry) = call_int33(&mut m, 0x0006, 0, 0, 0);
 		assert_eq!(btn_mask_r, 0);
 		assert_eq!(rel_cnt, 1);
@@ -2792,8 +2792,8 @@ mod tests {
 		m.cpu.seg[ES].base = 0x30000;
 		call_int33(&mut m, 0x000C, 0, 0x0003, 0x0000);
 
-		// Trigger movement + left press
-		m.mouse_move_abs(320.0, 200.0, 1);
+		// Trigger movement + left press (center of 720x400 9-dot text mode -> ~320x100 virtual)
+		m.mouse_move_abs(360.0, 200.0, 1);
 
 		let got_mask = u16::from_le_bytes([m.board.hw.ram[cb_pa + 0x20], m.board.hw.ram[cb_pa + 0x21]]);
 		let got_x = u16::from_le_bytes([m.board.hw.ram[cb_pa + 0x22], m.board.hw.ram[cb_pa + 0x23]]);

@@ -1241,8 +1241,8 @@ impl Vga {
 		9
 	}
 
-	/// Returns (cols, rows, char width, char height) and resizes the frame to match.
-	fn sync_text_dimensions(&mut self) -> (u32, u32, u32, u32) {
+	/// Returns `(cols, rows, char_width, char_height)` for the current VGA text mode.
+	fn text_grid_geometry(&self) -> (u32, u32, u32, u32) {
 		let cols = if self.text_cols == 0 { 80 } else { self.text_cols };
 		let ch = self.text_char_height();
 		let cw = self.text_char_width(ch);
@@ -1255,6 +1255,19 @@ impl Vga {
 		} else {
 			25
 		};
+		(cols, rows, cw, ch)
+	}
+
+	/// Returns the rendered pixel `(width, height)` for the current VGA text mode
+	/// (accounting for 9-dot cells such as 720x400 and 774x528 rather than assuming 8px).
+	pub fn text_pixel_size(&self) -> (u32, u32) {
+		let (cols, rows, cw, ch) = self.text_grid_geometry();
+		((cols * cw).max(1), (rows * ch).max(1))
+	}
+
+	/// Returns (cols, rows, char width, char height) and resizes the frame to match.
+	fn sync_text_dimensions(&mut self) -> (u32, u32, u32, u32) {
+		let (cols, rows, cw, ch) = self.text_grid_geometry();
 		self.text_rows = rows;
 		self.width = cols * cw;
 		self.height = rows * ch;
@@ -3402,6 +3415,31 @@ mod tests {
 		let mut out = Vec::new();
 		assert_eq!(vga.render(&ram, 0.0, &mut out), (720, 400));
 		assert!(out.iter().any(|&px| px != OPAQUE_BLACK), "text error screen must not render pure black");
+	}
+
+	#[test]
+	fn text_pixel_size_matches_rendered_9dot_and_8dot_dimensions() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		let mut out = Vec::new();
+
+		// Standard 80x25 9-dot text mode (e.g. win203 exit-to-DOS): 720x400, not 640x400.
+		vga.set_mode(&mut ram, 0x03);
+		assert_eq!(vga.text_pixel_size(), (720, 400));
+		assert_eq!(vga.render(&ram, 0.0, &mut out), (720, 400));
+
+		// Resized 86x33 9-dot text mode (e.g. win203 DOS box at 774x528): 774x528, not 688x528.
+		assert_eq!(vga.resize_text_mode(&mut ram, 774, 528), (774, 528));
+		assert_eq!((vga.text_cols, vga.text_rows), (86, 33));
+		assert_eq!(vga.text_pixel_size(), (774, 528));
+		assert_eq!(vga.render(&ram, 0.0, &mut out), (774, 528));
+
+		// 80x50 8-dot text mode (seq1 bit 0 set / 8x8 font): 640x400.
+		vga.set_mode(&mut ram, 0x03);
+		vga.crtc_regs[0x09] = 7;
+		vga.seq_regs[1] |= 0x01;
+		assert_eq!(vga.text_pixel_size(), (640, 400));
+		assert_eq!(vga.render(&ram, 0.0, &mut out), (640, 400));
 	}
 
 	#[test]

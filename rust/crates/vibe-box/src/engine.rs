@@ -184,7 +184,7 @@ impl RustEngine {
 		} else if !m.board.hw.vga.is_text_mode() && m.board.hw.vga.width > 0 && m.board.hw.vga.height > 0 {
 			(m.board.hw.vga.width as u32, m.board.hw.vga.height as u32)
 		} else {
-			((m.board.hw.vga.text_cols as u32 * 8).max(640), (m.board.hw.vga.text_rows as u32 * 16).max(400))
+			m.board.hw.vga.text_pixel_size()
 		};
 		let is_wince = vibe_dev::display_resize::is_wince_guest(&m.board.hw);
 		// Only seed last_pos=(sw/2, sh/2) for absolute transports. Relative Ps2Aux
@@ -264,9 +264,7 @@ impl RustEngine {
 		} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
 			(hw.vga.width as u32, hw.vga.height as u32)
 		} else {
-			let w = (hw.vga.text_cols as u32 * 8).max(640);
-			let h = (hw.vga.text_rows as u32 * 16).max(400);
-			(w, h)
+			hw.vga.text_pixel_size()
 		}
 	}
 
@@ -812,7 +810,7 @@ impl Engine for RustEngine {
 			} else if !fresh.board.hw.vga.is_text_mode() && fresh.board.hw.vga.width > 0 && fresh.board.hw.vga.height > 0 {
 				(fresh.board.hw.vga.width as u32, fresh.board.hw.vga.height as u32)
 			} else {
-				((fresh.board.hw.vga.text_cols as u32 * 8).max(640), (fresh.board.hw.vga.text_rows as u32 * 16).max(400))
+				fresh.board.hw.vga.text_pixel_size()
 			};
 			if sw > 0 && sh > 0 && !is_wince && fresh.mouse_transport().is_absolute() {
 				fresh.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
