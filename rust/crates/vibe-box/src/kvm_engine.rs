@@ -756,7 +756,7 @@ impl KvmEngine {
 		let mut kvm = KvmSession::new()?;
 		let use_hyperv = should_enable_hyperv(&m);
 		if use_hyperv && kvm.tsc_khz() > 0 {
-			m.board.hw.hyperv.tsc_freq_hz = (kvm.tsc_khz() as u64).saturating_mul(1000);
+			m.set_tsc_freq_hz((kvm.tsc_khz() as u64).saturating_mul(1000));
 		}
 		let hv_caps = KvmHypervCaps {
 			enabled: use_hyperv && kvm.has_hyperv(),
@@ -1756,7 +1756,7 @@ impl KvmEngine {
 					self.m.board.hw.hv_ref_tsc.write_msr(lo, hi, None);
 				}
 				hyperv::HV_X64_MSR_TSC_FREQUENCY if entry.data > 0 => {
-					self.m.board.hw.hyperv.tsc_freq_hz = entry.data;
+					self.m.set_tsc_freq_hz(entry.data);
 				}
 				hyperv::HV_X64_MSR_APIC_FREQUENCY if entry.data > 0 => {
 					self.m.board.hw.hyperv.apic_freq_hz = entry.data;

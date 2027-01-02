@@ -4497,6 +4497,34 @@ impl Machine {
 		self.active_runnable_vcpus().min(self.host_worker_threads.max(1))
 	}
 
+	/// Returns the calibrated guest TSC frequency in Hz.
+	pub fn tsc_freq_hz(&self) -> u64 {
+		self.tsc_freq_hz
+	}
+
+	/// Updates `self.tsc_freq_hz`, `hyperv.tsc_freq_hz`, and `hv_ref_tsc` (including
+	/// `tsc_scale` and guest RAM page recalibration when enabled) so all guest time
+	/// sources stay locked to the same frequency.
+	pub fn set_tsc_freq_hz(&mut self, hz: u64) {
+		if hz == 0 {
+			return;
+		}
+		self.tsc_freq_hz = hz;
+		self.board.hw.hyperv.tsc_freq_hz = hz;
+		let target_ref_hz = (hz as f64).floor().max(10_000_001.0);
+		let expected_scale = HvRefTscPage::compute_tsc_scale(target_ref_hz);
+		if self.board.hw.hv_ref_tsc.tsc_freq_hz != target_ref_hz
+			|| self.board.hw.hv_ref_tsc.tsc_scale.abs_diff(expected_scale) > 1
+		{
+			if self.board.hw.hv_ref_tsc.enabled {
+				self.board.hw.hv_ref_tsc.recalibrate(target_ref_hz, None, Some(&mut self.board.hw.ram));
+			} else {
+				self.board.hw.hv_ref_tsc.tsc_freq_hz = target_ref_hz;
+				self.board.hw.hv_ref_tsc.tsc_scale = expected_scale;
+			}
+		}
+	}
+
 	/// Records monotonic `icount` TSC advance from an executed slice so the next
 	/// `advance_all_tsc_ns_net()` absorbs it instead of double-counting retired instructions
 	/// on top of wall/virtual time during guest TSC calibration loops.
@@ -8145,6 +8173,45 @@ mod tests {
 		assert_eq!(m_100m.board.hw.hyperv.tsc_freq_hz, 100_000_000);
 		assert_eq!(m_100m.board.hw.hv_ref_tsc.tsc_freq_hz, 100_000_000.0);
 		assert_eq!(m_100m.board.hw.hv_ref_tsc.tsc_scale, HvRefTscPage::compute_tsc_scale(100_000_000.0));
+	}
+
+	#[test]
+	fn set_tsc_freq_hz_syncs_machine_hyperv_and_ref_tsc_page() {
+		let mut floppy = vec![0u8; 1440 * 1024];
+		floppy[0] = 0xF4;
+		floppy[510] = 0x55;
+		floppy[511] = 0xAA;
+		let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy)), 0x00, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_cpu_count(1)
+				.with_disk(0x00, fd0),
+		)
+		.expect("cold boot floppy");
+
+		m.set_tsc_freq_hz(100_000_000);
+		m.board.hw.hv_ref_tsc.write_msr(0x4001, 0, Some(&mut m.board.hw.ram));
+		assert_eq!(m.tsc_freq_hz(), 100_000_000);
+		assert_eq!(m.board.hw.hyperv.tsc_freq_hz, 100_000_000);
+		assert_eq!(m.board.hw.hv_ref_tsc.tsc_freq_hz, 100_000_000.0);
+		assert_eq!(m.board.hw.hv_ref_tsc.tsc_scale, HvRefTscPage::compute_tsc_scale(100_000_000.0));
+
+		let new_hz = 3_459_000_000u64;
+		let expected_scale = HvRefTscPage::compute_tsc_scale(new_hz as f64);
+		m.set_tsc_freq_hz(new_hz);
+		assert_eq!(m.tsc_freq_hz(), new_hz);
+		assert_eq!(m.board.hw.hyperv.tsc_freq_hz, new_hz);
+		assert_eq!(m.board.hw.hv_ref_tsc.tsc_freq_hz, new_hz as f64);
+		assert_eq!(m.board.hw.hv_ref_tsc.tsc_scale, expected_scale);
+		let mut page_scale_bytes = [0u8; 8];
+		assert!(m.board.hw.ram.read_phys(0x4008, &mut page_scale_bytes));
+		assert_eq!(u64::from_le_bytes(page_scale_bytes), expected_scale);
+
+		// Zero is ignored.
+		m.set_tsc_freq_hz(0);
+		assert_eq!(m.tsc_freq_hz(), new_hz);
+		assert_eq!(m.board.hw.hyperv.tsc_freq_hz, new_hz);
 	}
 
 	#[test]

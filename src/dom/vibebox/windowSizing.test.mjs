@@ -175,6 +175,9 @@ test('Windows 3.1/NT4/XP+/DOS support dynamic resize while Win1.01/2.03/3.0 and 
 	assert.equal(guestSupportsDynamicResize('win2k', 'vibedos-win2k'), false);
 	assert.equal(guestSupportsDynamicResize('winxp', 'vibedos-winxp'), true);
 	assert.equal(guestSupportsDynamicResize('win10', 'vibedos-tiny10'), true);
+	assert.equal(guestSupportsDynamicResize('reactos', 'vibedos-reactos'), false);
+	assert.equal(guestSupportsDynamicResize('win2k', 'vibedos-reactos'), false);
+	assert.equal(guestSupportsDynamicResize('reactos'), false);
 
 	// Resizing Win 3.1 (640x480) to a larger viewport (1280x960) resolves to 'fit', not 'fixed'
 	const win31Larger = resolveGuestCanvasScaleMode({

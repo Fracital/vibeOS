@@ -1034,7 +1034,7 @@ impl DisplayResizer {
 			.then_some((hw.svga.xres, hw.svga.yres));
 		update_nt4_dm_slots(&hw.ram, &mut self.mode_cache, cur_svga);
 
-		let patched = apply_dynamic_mode_patches(&mut hw.ram, &self.mode_cache, width, height, vram_cap);
+		let patched = apply_dynamic_mode_patches(&mut hw.ram, &self.mode_cache, width, height, vram_cap, cur_svga);
 		patched
 	}
 
@@ -3379,6 +3379,7 @@ fn apply_dynamic_mode_patches(
 	width: u32,
 	height: u32,
 	vram_cap: u32,
+	cur_svga: Option<(u32, u32)>,
 ) -> usize {
 	let mut count = 0usize;
 	let cap = vram_cap.max(0x20_0000);
@@ -3464,8 +3465,21 @@ fn apply_dynamic_mode_patches(
 			.into_iter()
 			.chain(cache.nt4_dm_extra[idx].iter().copied())
 		{
-			if is_framebuf_devmode(ram, dm_pa, Some(32))
-				&& ram.write_phys(dm_pa + 172, &width.to_le_bytes())
+			if !is_framebuf_devmode(ram, dm_pa, Some(32)) {
+				continue;
+			}
+			// Never overwrite a DEVMODEW that currently holds the active SVGA mode:
+			// win32k.sys updates its active/current DEVMODEW buffer in place on mode
+			// switches, so mutating it to the requested size makes ChangeDisplaySettingsW
+			// conclude Requested == Current and return DISP_CHANGE_SUCCESSFUL as a no-op.
+			if let Some((sw, sh)) = cur_svga {
+				if read_phys_u32(ram, dm_pa + 172) == Some(sw)
+					&& read_phys_u32(ram, dm_pa + 176) == Some(sh)
+				{
+					continue;
+				}
+			}
+			if ram.write_phys(dm_pa + 172, &width.to_le_bytes())
 				&& ram.write_phys(dm_pa + 176, &height.to_le_bytes())
 			{
 				count += 1;
@@ -6113,7 +6127,7 @@ mod tests {
 		assert_eq!(cache.vgapnp_modes, vec![(vga_16, VBE_LFB_DYNAMIC_16BPP), (vga_32, VBE_LFB_DYNAMIC_32BPP)]);
 		assert_eq!(cache.win32k_devmodes, vec![(dm_16, 16), (dm_32, 32)]);
 
-		let patched = apply_dynamic_mode_patches(&mut ram, &cache, 1800, 960, 32 * 1024 * 1024);
+		let patched = apply_dynamic_mode_patches(&mut ram, &cache, 1800, 960, 32 * 1024 * 1024, None);
 		assert_eq!(patched, 4);
 
 		// Verify 32bpp vgapnp entry updated cleanly
@@ -6136,7 +6150,7 @@ mod tests {
 		// Re-validate cached entries still match and can be re-patched to a second arbitrary size
 		assert!(is_vgapnp_dynamic_entry(&ram, vga_32, VBE_LFB_DYNAMIC_32BPP, crate::svga::LFB_BASE_DEFAULT));
 		assert!(is_framebuf_devmode(&ram, dm_32, Some(32)));
-		assert_eq!(apply_dynamic_mode_patches(&mut ram, &cache, 1840, 968, 32 * 1024 * 1024), 4);
+		assert_eq!(apply_dynamic_mode_patches(&mut ram, &cache, 1840, 968, 32 * 1024 * 1024, None), 4);
 		assert_eq!(read_phys_u16(&ram, vga_32 + 0x12), Some(1840));
 		assert_eq!(read_phys_u16(&ram, vga_32 + 0x14), Some(968));
 		assert_eq!(read_phys_u32(&ram, vga_32 + 0x18), Some(1840 * 4));
@@ -6160,7 +6174,7 @@ mod tests {
 		let cache = scan_guest_dynamic_modes(&ram, crate::svga::LFB_BASE_DEFAULT);
 		assert_eq!(cache.vmi_entries, vec![(vmi74, 0x74, 32), (vmi50_dyn, 0x50, 32)]);
 
-		let patched = apply_dynamic_mode_patches(&mut ram, &cache, 1800, 960, 32 * 1024 * 1024);
+		let patched = apply_dynamic_mode_patches(&mut ram, &cache, 1800, 960, 32 * 1024 * 1024, None);
 		assert_eq!(patched, 2);
 
 		for pa in [vmi74, vmi50_dyn] {
@@ -6199,7 +6213,7 @@ mod tests {
 		let cache = scan_guest_dynamic_modes(&ram, crate::svga::LFB_BASE_DEFAULT);
 		assert_eq!(cache.vbemp_nt4_pair, Some([(mi_base, mn_base + 18), (mi_base + 0xFF, mn_base + 20)]));
 
-		let patched = apply_dynamic_mode_patches(&mut ram, &cache, 1280, 696, 32 * 1024 * 1024);
+		let patched = apply_dynamic_mode_patches(&mut ram, &cache, 1280, 696, 32 * 1024 * 1024, None);
 		assert_eq!(patched, 1);
 		assert_eq!(read_phys_u16(&ram, mn_base + 18), Some(VBE_LFB_DYNAMIC_32BPP));
 		assert_eq!(read_phys_u16(&ram, mi_base + 0x10), Some(1280 * 4));
@@ -6467,7 +6481,7 @@ mod tests {
 		update_nt4_dm_slots(&ram, &mut cache, Some((1024, 768)));
 		assert_eq!(cache.initial_nt4_dim, Some((1024, 768)));
 		assert_eq!(cache.nt4_slot_parity, 0);
-		assert_eq!(apply_dynamic_mode_patches(&mut ram, &cache, 800, 600, 16 * 1024 * 1024), 1);
+		assert_eq!(apply_dynamic_mode_patches(&mut ram, &cache, 800, 600, 16 * 1024 * 1024, Some((1024, 768))), 1);
 		cache.last_nt4_dim = Some((800, 600));
 
 		// Resize #2: 800x600 -> 1024x768. Flips to slot 1; slot 0 finds dm_800, slot 1 finds
@@ -6475,7 +6489,7 @@ mod tests {
 		update_nt4_dm_slots(&ram, &mut cache, Some((800, 600)));
 		assert_eq!(cache.nt4_slot_parity, 1);
 		assert_eq!(cache.nt4_dm_slot, [Some(dm_800), Some(dm_1024)]);
-		assert_eq!(apply_dynamic_mode_patches(&mut ram, &cache, 1024, 768, 16 * 1024 * 1024), 2);
+		assert_eq!(apply_dynamic_mode_patches(&mut ram, &cache, 1024, 768, 16 * 1024 * 1024, Some((800, 600))), 2);
 		// Current 800x600 DEVMODEW stays untouched at 800x600; slot 1 modeinfo and dm_1024 update.
 		assert_eq!(read_phys_u32(&ram, dm_800 + 172), Some(800));
 		assert_eq!(read_phys_u32(&ram, dm_800 + 176), Some(600));
@@ -6499,6 +6513,60 @@ mod tests {
 		// clear() resets initial_nt4_dim.
 		cache.clear();
 		assert_eq!(cache.initial_nt4_dim, None);
+	}
+
+	#[test]
+	fn nt4_skips_active_devmodew_mutated_to_cur_svga() {
+		let mut ram = Ram::zeroed(4 * 1024 * 1024);
+		let mi_base = 0x0021_0000u64;
+		let mn_base = 0x0020_F000u64;
+		for (idx, (w, h)) in [(912u16, 684u16), (816, 612), (1024, 768)].iter().enumerate() {
+			let pa = mi_base + (idx as u64) * 0xFF;
+			assert!(ram.write_phys(pa + 0x10, &(*w * 4).to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x12, &w.to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x14, &h.to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x18, &[1u8, 32u8]));
+			assert!(ram.write_phys(pa + 0x28, &crate::svga::LFB_BASE_DEFAULT.to_le_bytes()));
+		}
+		// Simulate win32k.sys after resize #1 (912x684) -> resize #2 (816x612):
+		// dm_active was originally captured for slot 0 at 912x684, then win32k updated it in place
+		// to 816x612 (cur_svga). dm_stale still holds 912x684. dm_freed is no longer valid.
+		let dm_freed = 0x0025_0080u64;
+		let dm_active = 0x0025_0200u64;
+		let dm_stale = 0x0025_0400u64;
+		write_framebuf_dm(&mut ram, dm_active, 816, 612, 32);
+		write_framebuf_dm(&mut ram, dm_stale, 912, 684, 32);
+
+		let cache = DynamicModeCache {
+			vbemp_nt4_pair: Some([(mi_base, mn_base), (mi_base + 0xFF, mn_base + 2)]),
+			nt4_orig_mn: [0x4140, 0x4141],
+			nt4_slot_parity: 0,
+			nt4_dm_slot: [Some(dm_freed), None],
+			nt4_dm_extra: [vec![dm_active, dm_stale], Vec::new()],
+			last_nt4_dim: Some((816, 612)),
+			initial_nt4_dim: Some((1024, 768)),
+			..Default::default()
+		};
+
+		// Resize #3 to 1280x720 while cur_svga is 816x612: patches modeinfo[0] + dm_stale (2),
+		// skips dm_freed (invalid) and dm_active (matches cur_svga 816x612).
+		let patched = apply_dynamic_mode_patches(
+			&mut ram,
+			&cache,
+			1280,
+			720,
+			16 * 1024 * 1024,
+			Some((816, 612)),
+		);
+		assert_eq!(patched, 2);
+		assert_eq!(read_phys_u16(&ram, mn_base), Some(VBE_LFB_DYNAMIC_32BPP));
+		assert_eq!(read_phys_u16(&ram, mn_base + 2), Some(0x4141));
+		assert_eq!(read_phys_u16(&ram, mi_base + 0x12), Some(1280));
+		assert_eq!(read_phys_u16(&ram, mi_base + 0x14), Some(720));
+		assert_eq!(read_phys_u32(&ram, dm_active + 172), Some(816));
+		assert_eq!(read_phys_u32(&ram, dm_active + 176), Some(612));
+		assert_eq!(read_phys_u32(&ram, dm_stale + 172), Some(1280));
+		assert_eq!(read_phys_u32(&ram, dm_stale + 176), Some(720));
 	}
 
 	#[test]
