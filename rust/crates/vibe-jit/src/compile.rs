@@ -3783,10 +3783,7 @@ impl Tr<'_, '_> {
 				let sv = self.b.ins().load(ty, mf(), self.st, OFF_SCRATCH);
 				let sv = if size == 8 { sv } else { self.b.ins().uextend(types::I64, sv) };
 				if tag.is_some() {
-					let (sp, sa) = match cached {
-						Some(c) => (c.page, c.addend),
-						None => (self.invalid_tlb_page(), self.c(0)),
-					};
+					let (sp, sa) = (self.invalid_tlb_page(), self.c(0));
 					self.b.ins().jump(done, &[BlockArg::Value(sv), BlockArg::Value(sp), BlockArg::Value(sa)]);
 				} else {
 					self.b.ins().jump(done, &[BlockArg::Value(sv)]);
@@ -3910,10 +3907,7 @@ impl Tr<'_, '_> {
 					.map(|k| BlockArg::Value(self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH + (k * 8) as i32)))
 					.collect();
 				if tag.is_some() {
-					let (sp, sa) = match cached {
-						Some(c) => (c.page, c.addend),
-						None => (self.invalid_tlb_page(), self.c(0)),
-					};
+					let (sp, sa) = (self.invalid_tlb_page(), self.c(0));
 					svals.push(BlockArg::Value(sp));
 					svals.push(BlockArg::Value(sa));
 				}
@@ -4047,10 +4041,7 @@ impl Tr<'_, '_> {
 				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
 				self.check(ok, PF_VEC);
 				if tag.is_some() {
-					let (sp, sa) = match cached {
-						Some(c) => (c.page, c.addend),
-						None => (self.invalid_tlb_page(), self.c(0)),
-					};
+					let (sp, sa) = (self.invalid_tlb_page(), self.c(0));
 					self.b.ins().jump(done, &[BlockArg::Value(sp), BlockArg::Value(sa)]);
 				} else {
 					self.b.ins().jump(done, &[]);
@@ -4163,10 +4154,7 @@ impl Tr<'_, '_> {
 				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
 				self.check(ok, PF_VEC);
 				if tag.is_some() {
-					let (sp, sa) = match cached {
-						Some(c) => (c.page, c.addend),
-						None => (self.invalid_tlb_page(), self.c(0)),
-					};
+					let (sp, sa) = (self.invalid_tlb_page(), self.c(0));
 					self.b.ins().jump(done, &[BlockArg::Value(sp), BlockArg::Value(sa)]);
 				} else {
 					self.b.ins().jump(done, &[]);

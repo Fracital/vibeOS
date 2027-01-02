@@ -473,7 +473,10 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // TLB/seg cache propagation, and 16/32-bit CB_IO_IOPB=0xEA in compile.rs.
 // Bumped from 54 to 55 for 16/32-bit INVALID_TLB_PAGE_32 sentinel (cuts emit_tlb_cache_check
 // 4->2 ops), is_u32_clean mask_w(32) skip, and 32-bit non-flat SS.big / ss_flat checks in compile.rs.
-const AOT_CODEGEN_ABI_VERSION: u32 = 55;
+// Bumped from 55 to 56 for invalidating tlb_cache entries on slow-path misses in mem_read,
+// mem_read_qwords, mem_write_block, and mem_write so cross-page misses never reuse the previous
+// page's (page, addend) tagged with the new page's last_lin (prevented Win10 0x0A BSOD).
+const AOT_CODEGEN_ABI_VERSION: u32 = 56;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
