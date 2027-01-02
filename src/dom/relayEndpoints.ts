@@ -5,7 +5,6 @@
 
 export const RELAY_ENDPOINTS: readonly string[] = [
 	'wss://wisp.baby/',
-	'wss://wisp.mercurywork.shop/',
 	'wss://anura.pro/',
 ];
 export const PRIMARY_RELAY = RELAY_ENDPOINTS[0];
@@ -146,7 +145,6 @@ export function getRelayOverride(): string | null {
 // reject WebTransport with net::ERR_METHOD_NOT_SUPPORTED before falling back to WebSocket.
 const WS_ONLY_RELAY_HOSTS: ReadonlySet<string> = new Set([
 	'wisp.baby',
-	'wisp.mercurywork.shop',
 	'anura.pro',
 ]);
 

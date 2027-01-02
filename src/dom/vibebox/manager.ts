@@ -886,6 +886,18 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 			const mainWin = new QMainWindow();
 			mainWin.element.classList.add('vibebox-manager');
+			mainWin.element.addEventListener('contextmenu', (ev) => {
+				const target = ev.target;
+				if (
+					target instanceof Element &&
+					target.closest(
+						'input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([readonly]):not(:disabled), textarea:not([readonly]):not(:disabled), [contenteditable="true"]'
+					)
+				) {
+					return;
+				}
+				ev.preventDefault();
+			});
 			const toolbar = new QToolBar();
 			toolbar.setToolButtonStyle(Qt.ToolButtonTextUnderIcon);
 			const statusBar = new QStatusBar();
@@ -2255,6 +2267,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				const head = document.createElement('div');
 				head.className = 'vibebox-card-head';
+				head.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
 				const titleBtn = document.createElement('button');
 				titleBtn.type = 'button';
@@ -2427,6 +2440,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				previewCard.className = 'vibebox-card';
 				const previewHead = document.createElement('div');
 				previewHead.className = 'vibebox-card-head';
+				previewHead.addEventListener('contextmenu', (ev) => ev.preventDefault());
 				const pTitle = document.createElement('span');
 				pTitle.style.display = 'inline-flex';
 				pTitle.style.alignItems = 'center';
@@ -2961,6 +2975,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				const left = document.createElement('div');
 				left.className = 'vibebox-vm-header-left';
+				left.addEventListener('contextmenu', (ev) => ev.preventDefault());
 				const osIc = vbIconEl(vbOsIconFile(vm.osFamily, vm.id), 28);
 				const title = document.createElement('div');
 				title.className = 'vibebox-vm-header-title';

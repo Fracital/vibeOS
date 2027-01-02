@@ -332,3 +332,48 @@ test('PackReadAhead follows disk order, grows its window, and resets on a seek',
 	assert.equal(ra.note(40_512, 512).length > 0, true);
 	assert.equal(ra.epoch, epoch + 1);
 });
+
+test('parseCatalogExtentMap falls back for prev-off delta VEXT maps', () => {
+	const writeVarint = (out, v) => {
+		let cur = v;
+		while (cur >= 0x80) {
+			out.push((cur & 0x7f) | 0x80);
+			cur = Math.floor(cur / 128);
+		}
+		out.push(cur);
+	};
+	const zigzag = (d) => (d >= 0 ? d * 2 : -d * 2 - 1);
+	const urls = ['https://example.invalid/p0.vpack.br', 'https://example.invalid/p1.vpack.br'];
+	const out = [0x56, 0x45, 0x58, 0x54, 1, 0, 0, 0];
+	const hdrRest = new Uint8Array(20);
+	const dv = new DataView(hdrRest.buffer);
+	dv.setBigUint64(0, 100n, true);
+	dv.setUint32(8, 512, true);
+	dv.setUint32(12, urls.length, true);
+	dv.setUint32(16, 3, true);
+	out.push(...hdrRest);
+	for (const u of urls) {
+		const b = Buffer.from(u, 'utf8');
+		out.push(b.length & 0xff, (b.length >> 8) & 0xff, ...b);
+	}
+	const items = [
+		[0, 2, 0, 0],
+		[10, 3, 0, 1024],
+		[20, 4, 1, 0],
+	];
+	let prevEnd = 0;
+	let prevOff = 0;
+	for (const [lba, n, pack, off] of items) {
+		writeVarint(out, lba - prevEnd);
+		writeVarint(out, n);
+		writeVarint(out, pack);
+		writeVarint(out, zigzag(off - prevOff));
+		prevEnd = lba + n;
+		prevOff = off;
+	}
+	const parsed = parseCatalogExtentMap(new Uint8Array(out));
+	assert.deepEqual(
+		Array.from(parsed.extents),
+		[0, 2, 0, 0, 10, 3, 0, 1024, 20, 4, 1, 0]
+	);
+});

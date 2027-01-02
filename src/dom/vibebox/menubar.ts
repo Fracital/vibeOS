@@ -59,21 +59,46 @@ export function getPopupMountHost(doc: Document = document): Element {
 export function computeMenuPopupPosition(
 	anchor: { left: number; top: number; right: number; bottom: number },
 	popupSize: { width: number; height: number },
-	viewport: { width: number; height: number }
+	viewport: { width: number; height: number },
+	workarea?: { left: number; top: number; right: number; bottom: number }
 ): { left: number; top: number } {
-	const left = Math.max(0, Math.min(anchor.left, Math.max(0, viewport.width - popupSize.width)));
-	const fitsBelow = anchor.bottom + popupSize.height <= viewport.height;
-	const fitsAbove = anchor.top - popupSize.height >= 0;
-	const moreRoomAbove = anchor.top > viewport.height - anchor.bottom;
+	const minLeft = Math.max(0, Math.round(workarea?.left ?? 0));
+	const minTop = Math.max(0, Math.round(workarea?.top ?? 0));
+	const maxRight = Math.max(minLeft, Math.round(viewport.width - (workarea?.right ?? 0)));
+	const maxBottom = Math.max(minTop, Math.round(viewport.height - (workarea?.bottom ?? 0)));
+	const left = Math.max(minLeft, Math.min(anchor.left, Math.max(minLeft, maxRight - popupSize.width)));
+	const fitsBelow = anchor.bottom + popupSize.height <= maxBottom;
+	const fitsAbove = anchor.top - popupSize.height >= minTop;
+	const moreRoomAbove = anchor.top - minTop > maxBottom - anchor.bottom;
 	let top: number;
 	if (fitsBelow) {
-		top = Math.max(0, anchor.bottom);
+		top = Math.max(minTop, anchor.bottom);
 	} else if (fitsAbove || moreRoomAbove) {
-		top = Math.max(0, anchor.top - popupSize.height);
+		top = Math.max(minTop, anchor.top - popupSize.height);
 	} else {
-		top = Math.max(0, Math.min(anchor.bottom, viewport.height - popupSize.height));
+		top = Math.max(minTop, Math.min(anchor.bottom, Math.max(minTop, maxBottom - popupSize.height)));
 	}
 	return { left: Math.round(left), top: Math.round(top) };
+}
+
+function readHostWorkareaInsets(doc: Document): { left: number; top: number; right: number; bottom: number } {
+	if (doc.fullscreenElement || typeof getComputedStyle !== 'function') {
+		return { left: 0, top: 0, right: 0, bottom: 0 };
+	}
+	const root = doc.getElementById?.('vibeos-root') ?? doc.documentElement;
+	if (!root) return { left: 0, top: 0, right: 0, bottom: 0 };
+	const cs = getComputedStyle(root);
+	const px = (name: string): number => {
+		const raw = cs?.getPropertyValue?.(name)?.trim() ?? '';
+		const parsed = Number.parseFloat(raw);
+		return Number.isFinite(parsed) && parsed > 0 ? Math.ceil(parsed) : 0;
+	};
+	return {
+		left: px('--vo-workarea-left'),
+		top: px('--vo-workarea-top'),
+		right: px('--vo-workarea-right'),
+		bottom: px('--vo-workarea-bottom'),
+	};
 }
 
 export function computeSubmenuPopupPosition(
@@ -342,6 +367,8 @@ export function createVBoxMenubar(menus: VBoxMenuSpec[], options: VBoxMenubarOpt
 		popup.classList.toggle('vo-mnemonics', mnemonics);
 		popup.setAttribute('role', 'menu');
 		popup.tabIndex = -1;
+		popup.style.position = 'fixed';
+		popup.style.zIndex = isSubmenu ? '12002' : '12001';
 		popup.style.minWidth = isSubmenu ? '185px' : '220px';
 		const font = typeof getComputedStyle === 'function' ? getComputedStyle(bar) : null;
 		if (font) {
@@ -538,6 +565,14 @@ export function createVBoxMenubar(menus: VBoxMenuSpec[], options: VBoxMenubarOpt
 			heads[previous.index].head.setAttribute('aria-expanded', 'false');
 		}
 		const { head, menu } = heads[index];
+		const rawAnchor = head.getBoundingClientRect();
+		const hasAnchorBox = rawAnchor.right > rawAnchor.left || rawAnchor.bottom > rawAnchor.top;
+		if (!hasAnchorBox && !press) {
+			return;
+		}
+		const anchor = hasAnchorBox
+			? rawAnchor
+			: { left: press!.x, top: press!.y, right: press!.x, bottom: press!.y };
 		const { popup, items } = build(menu.rows(), mnemonics, false);
 		popup.style.visibility = 'hidden';
 		const shield = previous?.shield ?? makeShield();
@@ -566,12 +601,13 @@ export function createVBoxMenubar(menus: VBoxMenuSpec[], options: VBoxMenubarOpt
 			window.addEventListener('resize', close);
 			options.onOpen?.();
 		}
-		const anchor = head.getBoundingClientRect();
 		const { width, height } = popup.getBoundingClientRect();
+		const workarea = readHostWorkareaInsets(document);
 		const { left, top } = computeMenuPopupPosition(
 			anchor,
 			{ width, height },
-			{ width: window.innerWidth, height: window.innerHeight }
+			{ width: window.innerWidth, height: window.innerHeight },
+			workarea
 		);
 		popup.style.left = `${left}px`;
 		popup.style.top = `${top}px`;

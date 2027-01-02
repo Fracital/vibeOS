@@ -122,20 +122,45 @@ impl VextSource {
 			pos += n;
 		}
 		let mut extents = Vec::with_capacity(count);
-		let (mut prev_end, mut prev_pack, mut prev_pack_end) = (0u64, 0usize, 0i64);
+		let mut legacy_offs = Vec::with_capacity(count);
+		let (mut prev_end, mut prev_pack, mut prev_pack_end, mut prev_off) = (0u64, 0usize, 0i128, 0i128);
+		let (mut spec_neg, mut legacy_neg) = (false, false);
+		let sector_i = sector as i128;
 		for _ in 0..count {
 			let gap = varint(&raw, &mut pos)?;
 			let n = varint(&raw, &mut pos)?;
 			let pack = varint(&raw, &mut pos)? as usize;
-			let zz = varint(&raw, &mut pos)? as i64;
-			let delta = if zz % 2 == 0 { zz / 2 } else { -(zz + 1) / 2 };
+			let zz = varint(&raw, &mut pos)?;
+			let delta = if zz & 1 == 0 {
+				(zz >> 1) as i128
+			} else {
+				-(((zz >> 1) + 1) as i128)
+			};
 			let lba = prev_end + gap;
 			let expected = if pack == prev_pack { prev_pack_end } else { 0 };
-			let off = (expected + delta) as u64;
-			extents.push(Extent { lba, count: n, pack, off });
+			let spec_off = expected + delta;
+			if spec_off < 0 {
+				spec_neg = true;
+			}
+			let legacy_off = prev_off + delta;
+			if legacy_off < 0 {
+				legacy_neg = true;
+			}
+			extents.push(Extent { lba, count: n, pack, off: spec_off.max(0) as u64 });
+			legacy_offs.push(legacy_off.max(0) as u64);
 			prev_end = lba + n;
 			prev_pack = pack;
-			prev_pack_end = (off + n * sector) as i64;
+			prev_pack_end = spec_off + (n as i128) * sector_i;
+			prev_off = legacy_off;
+		}
+		if spec_neg && !legacy_neg {
+			// Some rebuilt VEXT catalogs encoded delta = off - prev_off without resetting
+			// on pack switches or advancing by count * sector; negative spec-v1 offsets
+			// prove the stream uses that layout instead of spec-v1 prev_pack_end deltas.
+			eprintln!("[vext] detected prev-off delta encoding; decoded {count} extents using fallback");
+			for (ext, off) in extents.iter_mut().zip(legacy_offs) {
+				ext.off = off;
+			}
 		}
 		let trace = std::env::var_os("VIBE_DISK_TRACE").is_some_and(|v| v == "1");
 		let pack_count = urls.len();
@@ -628,5 +653,57 @@ mod tests {
 		assert!(src.pack_seen[0]);
 		src.packs[0] = PackState::Unloaded;
 		assert!(src.pack_seen[0], "seen flag must persist after LRU eviction");
+	}
+
+	fn push_varint(out: &mut Vec<u8>, mut v: u64) {
+		while v >= 0x80 {
+			out.push((v as u8 & 0x7F) | 0x80);
+			v >>= 7;
+		}
+		out.push(v as u8);
+	}
+
+	fn zigzag(d: i64) -> u64 {
+		if d >= 0 {
+			(d as u64) << 1
+		} else {
+			(((-d) as u64) << 1) - 1
+		}
+	}
+
+	#[test]
+	fn parse_falls_back_for_prev_off_delta_vext() {
+		let urls = [
+			"https://example.invalid/p0.vpack.br",
+			"https://example.invalid/p1.vpack.br",
+		];
+		let mut raw = Vec::new();
+		raw.extend_from_slice(b"VEXT");
+		raw.extend_from_slice(&1u16.to_le_bytes());
+		raw.extend_from_slice(&0u16.to_le_bytes());
+		raw.extend_from_slice(&100u64.to_le_bytes());
+		raw.extend_from_slice(&512u32.to_le_bytes());
+		raw.extend_from_slice(&(urls.len() as u32).to_le_bytes());
+		raw.extend_from_slice(&3u32.to_le_bytes());
+		for u in urls {
+			raw.extend_from_slice(&(u.len() as u16).to_le_bytes());
+			raw.extend_from_slice(u.as_bytes());
+		}
+		// Encode using broken delta = off - prev_off (no reset on pack switch, no +n*512).
+		let items = [(0u64, 2u64, 0u64, 0i64), (10, 3, 0, 1024), (20, 4, 1, 0)];
+		let (mut prev_end, mut prev_off) = (0u64, 0i64);
+		for (lba, n, pack, off) in items {
+			push_varint(&mut raw, lba - prev_end);
+			push_varint(&mut raw, n);
+			push_varint(&mut raw, pack);
+			push_varint(&mut raw, zigzag(off - prev_off));
+			prev_end = lba + n;
+			prev_off = off;
+		}
+		let src = VextSource::parse(&raw).expect("parse prev-off delta vext");
+		assert_eq!(src.extents.len(), 3);
+		assert_eq!((src.extents[0].pack, src.extents[0].off), (0, 0));
+		assert_eq!((src.extents[1].pack, src.extents[1].off), (0, 1024));
+		assert_eq!((src.extents[2].pack, src.extents[2].off), (1, 0));
 	}
 }

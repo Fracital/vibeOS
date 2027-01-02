@@ -586,9 +586,13 @@ export function parseCatalogExtentMap(input: Uint8Array): CatalogExtentMapData {
 	}
 
 	const extents = new Uint32Array(extentCount * EXTENT_STRIDE);
+	const legacyOffs = new Uint32Array(extentCount);
 	let prevLbaEnd = 0;
 	let prevPackId = 0;
 	let prevPackEndOffset = 0;
+	let prevOff = 0;
+	let specNeg = false;
+	let legacyNeg = false;
 
 	for (let i = 0; i < extentCount; i++) {
 		// Decode lbaGap
@@ -639,16 +643,30 @@ export function parseCatalogExtentMap(input: Uint8Array): CatalogExtentMapData {
 		const lbaStart = prevLbaEnd + lbaGap;
 		const expectedOff = packId === prevPackId ? prevPackEndOffset : 0;
 		const packByteOffset = expectedOff + deltaOff;
+		const legacyOff = prevOff + deltaOff;
+		if (packByteOffset < 0) specNeg = true;
+		if (legacyOff < 0) legacyNeg = true;
 
 		const base = i << 2;
 		extents[base] = lbaStart >>> 0;
 		extents[base + 1] = lbaCount >>> 0;
 		extents[base + 2] = packId >>> 0;
-		extents[base + 3] = packByteOffset >>> 0;
+		extents[base + 3] = (packByteOffset < 0 ? 0 : packByteOffset) >>> 0;
+		legacyOffs[i] = (legacyOff < 0 ? 0 : legacyOff) >>> 0;
 
 		prevLbaEnd = lbaStart + lbaCount;
 		prevPackId = packId;
 		prevPackEndOffset = packByteOffset + lbaCount * sectorSize;
+		prevOff = legacyOff;
+	}
+
+	if (specNeg && !legacyNeg) {
+		// Some rebuilt VEXT catalogs encoded delta = off - prevOff without resetting
+		// on pack switches or advancing by lbaCount * sectorSize; negative spec-v1
+		// offsets identify that layout so reads stay aligned instead of wrapping u32.
+		for (let i = 0; i < extentCount; i++) {
+			extents[(i << 2) + 3] = legacyOffs[i];
+		}
 	}
 
 	return { totalSectors, sectorSize, packUrls, extents };

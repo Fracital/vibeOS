@@ -545,3 +545,76 @@ test('prefetchSnapshot is a no-op for sharded manifests', () => {
 		resetSnapshotCacheStateForTest();
 	}
 });
+
+test('fetchCachedSnapshotBytes deduplicates against slow cache.put and rejected cache.put', async () => {
+	resetSnapshotCacheStateForTest();
+	const prevCaches = globalThis.caches;
+	const prevFetch = globalThis.fetch;
+	let vdsFetches = 0;
+
+	const slowCache = createMockCache();
+	const origPut = slowCache.put;
+	slowCache.put = async (req, res) => {
+		await new Promise((r) => setTimeout(r, 30));
+		return origPut(req, res);
+	};
+
+	globalThis.caches = {
+		async open() {
+			return slowCache;
+		},
+		async delete() {
+			return true;
+		},
+	};
+	globalThis.fetch = async (url) => {
+		const u = String(url);
+		if (u.endsWith('/vibedos-states/manifest.json')) {
+			return new Response(
+				JSON.stringify({ '/vibedos-states/wince700.vds.br': '86644ce99d5b' }),
+				{ status: 200 }
+			);
+		}
+		if (u === '/vibedos-states/wince700.vds.br?h=86644ce99d5b') {
+			vdsFetches++;
+			return new Response(new Uint8Array([0x56, 0x44, 0x53, 0x31]), { status: 200 });
+		}
+		return new Response(null, { status: 404 });
+	};
+
+	try {
+		prefetchSnapshot('/vibedos-states/wince700.vds.br');
+		const [a, b] = await Promise.all([
+			fetchCachedSnapshotBytes('/vibedos-states/wince700.vds.br'),
+			fetchCachedSnapshotBytes('/vibedos-states/wince700.vds.br'),
+		]);
+		assert.ok(a && b);
+		assert.equal(vdsFetches, 1);
+		assert.equal(slowCache.entries.has(`${TEST_ORIGIN}/vibedos-states/wince700.vds.br?h=86644ce99d5b`), true);
+
+		// Verify fallback in-memory dedup when cache.put rejects (e.g. quota exceeded).
+		resetSnapshotCacheStateForTest();
+		vdsFetches = 0;
+		const failingCache = createMockCache();
+		failingCache.put = async () => {
+			throw new Error('quota exceeded');
+		};
+		globalThis.caches = {
+			async open() {
+				return failingCache;
+			},
+			async delete() {
+				return true;
+			},
+		};
+		const first = await fetchCachedSnapshotBytes('/vibedos-states/wince700.vds.br');
+		const second = await fetchCachedSnapshotBytes('/vibedos-states/wince700.vds.br');
+		assert.ok(first && second);
+		assert.deepEqual(Array.from(new Uint8Array(second)), [0x56, 0x44, 0x53, 0x31]);
+		assert.equal(vdsFetches, 1);
+	} finally {
+		globalThis.caches = prevCaches;
+		globalThis.fetch = prevFetch;
+		resetSnapshotCacheStateForTest();
+	}
+});

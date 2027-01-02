@@ -2065,18 +2065,26 @@ export class VibeDosDedicatedWorker {
 		}
 		if (target?.kind !== 'winxp-win32k') return;
 		this.xpCursorState.setLayout(XP_CURSOR_LAYOUT);
-		const eip = machine.cpu.eip >>> 0;
-		// session space (win32k: 0xa0000000 on 2000, 0xbf800000 on XP) or user mode
-		if ((eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000) this.xpCursorState.noteCr3(machine.cpu.mmu.cr3);
-		const shape = this.xpCursorState.read(machine.memory.ram, machine.cpu.mmu.cr4, target.addr);
+		// Record CR3 even while halted in ntoskrnl idle loop so session lookups work on tick 0.
+		if ((machine.cpu.mmu.cr0 & 0x80000000) !== 0) {
+			this.xpCursorState.noteCr3(machine.cpu.mmu.cr3);
+		}
+		let shape = this.xpCursorState.read(machine.memory.ram, machine.cpu.mmu.cr4, target.addr);
 		const trapped = machine.guestKernelHle.isEnabled() && machine.guestKernelHle.win32k.isPointerTrapped();
 		// Also blank XP win32k system cursor SURFACE bitmaps (0xbf800000 range) so mouse moves
 		// cannot paint a duplicate software cursor even when iCursorLevel is rewritten by win32k.
 		this.ntCursorState.setLayout(XP_LOGICAL_CURSOR_LAYOUT);
-		if ((eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000) {
+		if ((machine.cpu.mmu.cr0 & 0x80000000) !== 0) {
 			this.ntCursorState.noteCr3(machine.cpu.mmu.cr3);
 		}
-		this.ntCursorState.read(machine.memory.ram, machine.cpu.mmu.cr4, target.addr);
+		const logicalShape = this.ntCursorState.read(machine.memory.ram, machine.cpu.mmu.cr4, target.addr);
+		// Prefer gpcurLogCurrent when spcurCurrent was cleared by forceReshape() or missed, so
+		// the host never stays stuck on a stale cursor (such as appstarting) after returning idle.
+		if ((!shape || shape.name === null) && logicalShape && logicalShape.name !== null) {
+			shape = logicalShape;
+		} else if (!shape && logicalShape) {
+			shape = logicalShape;
+		}
 		if (this.hostDomCursorActive && !trapped) {
 			if (this.ntCursorState.blankSystemCursors(machine.memory.ram, machine.cpu.mmu.cr4) > 0) {
 				this.cursorSprites.setSuppressedInRam(true);
@@ -2734,6 +2742,10 @@ export class VibeDosDedicatedWorker {
 			this.guestMouseSync.detect(this.machine.memory.ram, nextScreen.width, nextScreen.height, false, false);
 			this.lastMouseScreenW = nextScreen.width;
 			this.lastMouseScreenH = nextScreen.height;
+			// Force a full framebuffer publish on the next frame even if dimensions matched.
+			this.lastPublishedWidth = 0;
+			this.lastPublishedHeight = 0;
+			this.lastPublishedMode = -1;
 		}
 		this.wakeNow();
 	}

@@ -850,8 +850,16 @@ export function computeAspectLockedWindowBounds(
 			maxGuestH / crt.height,
 			Math.max(minGuestW / crt.width, minGuestH / crt.height)
 		);
-		targetVpW = Math.max(1, Math.min(maxGuestW, Math.round(crt.width * upScale)));
-		targetVpH = Math.max(1, Math.min(maxGuestH, Math.round(crt.height * upScale)));
+		const scaledW = Math.max(1, Math.min(maxGuestW, Math.round(crt.width * upScale)));
+		const scaledH = Math.max(1, Math.min(maxGuestH, Math.round(crt.height * upScale)));
+		const shrinkingW = hasPrev && dw < -2;
+		const shrinkingH = hasPrev && dh < -2;
+		// Keep the opposite axis from growing above the user's current box on a shrink drag
+		// or min-size clamp (prevents fixed-ratio guests like wince211 jumping 240 -> 261).
+		const capW = shrinkingW || (rawVpW >= minGuestW && scaledW > rawVpW) ? Math.max(minGuestW, rawVpW) : maxGuestW;
+		const capH = shrinkingH || (rawVpH >= minGuestH && scaledH > rawVpH) ? Math.max(minGuestH, rawVpH) : maxGuestH;
+		targetVpW = Math.max(minGuestW, Math.min(capW, scaledW));
+		targetVpH = Math.max(minGuestH, Math.min(capH, scaledH));
 	}
 
 	const outerWidth = Math.min(workW, Math.max(minOuterW, targetVpW + chromeW));

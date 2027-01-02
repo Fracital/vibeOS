@@ -2050,9 +2050,9 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 	};
 
 	const initialAdFreeUntil = readAdFreeUntil();
+	card.hidden = true;
+	card.classList.remove('vo-spotlight-visible', 'vo-spotlight-filled');
 	if (initialAdFreeUntil > Date.now()) {
-		card.hidden = true;
-		card.classList.remove('vo-spotlight-visible');
 		options.host.append(card);
 		enterAdFreeState(initialAdFreeUntil);
 	} else {

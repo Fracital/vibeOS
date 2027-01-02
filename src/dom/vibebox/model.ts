@@ -1999,7 +1999,7 @@ export function createDefaultVms(): VmConfig[] {
 		osLabel: seed.osLabel,
 		description: seed.description,
 		engine,
-		cpuCount: Math.max(2, seed.cpuCount ?? 2),
+		cpuCount: Math.max(1, seed.cpuCount ?? 1),
 		unrestrictedResources: true,
 		memoryMb: seed.memoryMb ?? 128,
 		vgaMemoryMb,
@@ -2276,7 +2276,7 @@ export class VibeBoxStore {
 						migrated = true;
 					}
 					if (def) {
-						const targetCpus = def.cpuCount ?? 2;
+						const targetCpus = def.cpuCount ?? 1;
 						if ((norm.cpuCount ?? 0) < targetCpus) {
 							norm.cpuCount = targetCpus;
 							migrated = true;
@@ -2420,7 +2420,7 @@ export class VibeBoxStore {
 		const copy = cloneVmConfig(vm);
 		copy.engine = 'vibedos';
 		copy.unrestrictedResources = copy.unrestrictedResources ?? true;
-		copy.cpuCount = Math.max(1, Math.min(VIBEDOS_MAX_CPUS, Math.floor(copy.cpuCount ?? 2)));
+		copy.cpuCount = Math.max(1, Math.min(VIBEDOS_MAX_CPUS, Math.floor(copy.cpuCount ?? 1)));
 		copy.memoryMb = Math.max(4, Math.min(VIBEDOS_MAX_MEMORY_MB, Math.round(copy.memoryMb || 128)));
 		if (copy.vibeDosEngine !== undefined && !isVibeDosEngine(copy.vibeDosEngine)) {
 			delete copy.vibeDosEngine;

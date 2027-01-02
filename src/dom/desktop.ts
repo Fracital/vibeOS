@@ -77,12 +77,18 @@ const measureTopPanelInset = (): number => {
 	if(!Number.isFinite(vh) || vh <= 0)return 0;
 	const maxInset = Math.floor(vh * 0.35);
 	let inset = 0;
-	for(const el of document.querySelectorAll<HTMLElement>('.vo-panel[data-edge="top"], .vo-panel-top, [data-wm-kind="dock"] > *')){
+	const selector = '.vo-panel[data-edge="top"], .vo-panel-top, [data-wm-kind="dock"] > *, [data-wm-kind="dock"] [data-vgtk-shell-painted="panel"], .xfce4-panel[data-vgtk-shell-painted]';
+	for(const el of document.querySelectorAll<HTMLElement>(selector)){
 		if(el.hidden || el.getAttribute('aria-hidden') === 'true')continue;
+		const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+		if(cs && (cs.display === 'none' || cs.visibility === 'hidden'))continue;
 		const rect = el.getBoundingClientRect();
-		if(rect.width <= 0 || rect.height <= 0 || rect.width < rect.height)continue;
-		if(rect.top <= 4 && rect.bottom <= vh * 0.5 && rect.height <= maxInset){
-			inset = Math.max(inset, Math.min(maxInset, Math.ceil(rect.bottom)));
+		const layoutW = el.offsetWidth || rect.width;
+		const layoutH = el.offsetHeight || rect.height;
+		if(layoutW <= 0 || layoutH <= 0 || layoutW < layoutH)continue;
+		if(rect.top <= 12 && rect.bottom <= vh * 0.5 && layoutH <= maxInset){
+			const fromRect = rect.bottom > 0 ? rect.bottom : 0;
+			inset = Math.max(inset, Math.min(maxInset, Math.ceil(Math.max(fromRect, layoutH))));
 		}
 	}
 	return inset;
@@ -92,7 +98,7 @@ const measureBottomDockInset = (): number => {
 	if(!Number.isFinite(vh) || vh <= 0)return 0;
 	const maxInset = Math.floor(vh * 0.35);
 	let inset = 0;
-	const selector = '.docklike-bar, .vo-panel[data-edge="bottom"], .vo-panel-bottom, [data-wm-kind="dock"] > *, [data-wm-kind="dock"] [data-vgtk-shell-painted="panel"]';
+	const selector = '.docklike-bar, .vo-panel[data-edge="bottom"], .vo-panel-bottom, [data-wm-kind="dock"] > *, [data-wm-kind="dock"] [data-vgtk-shell-painted="panel"], .xfce4-panel[data-vgtk-shell-painted]';
 	for(const el of document.querySelectorAll<HTMLElement>(selector)){
 		if(el.hidden || el.getAttribute('aria-hidden') === 'true')continue;
 		const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
@@ -384,8 +390,37 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// browsers or games running inside their content.
 	const occlusionObserver = new MutationObserver(schedulePanelOcclusion);
 	occlusionObserver.observe(windowsLayer,{childList:true});
-	const panelSizeObserver = new ResizeObserver(schedulePanelOcclusion);
+	const panelSizeObserver = new ResizeObserver(() => {
+		schedulePanelOcclusion();
+		scheduleSyncMeasuredWorkarea();
+	});
 	panelSizeObserver.observe(panel);
+	const observedDockNodes = new WeakSet<Element>();
+	const observeDockElements = (): void => {
+		const selector = '.vo-panel, .docklike-bar, [data-wm-kind="dock"] > *, [data-wm-kind="dock"] [data-vgtk-shell-painted="panel"], .xfce4-panel[data-vgtk-shell-painted]';
+		for(const el of root.querySelectorAll<HTMLElement>(selector)){
+			if(!observedDockNodes.has(el)){
+				observedDockNodes.add(el);
+				panelSizeObserver.observe(el);
+			}
+		}
+	};
+	let syncMeasuredWorkareaFn = (): void => {};
+	let workareaSyncQueued = false;
+	const scheduleSyncMeasuredWorkarea = (): void => {
+		if(workareaSyncQueued)return;
+		workareaSyncQueued = true;
+		requestAnimationFrame(() => {
+			workareaSyncQueued = false;
+			observeDockElements();
+			syncMeasuredWorkareaFn();
+		});
+	};
+	const dockMountObserver = new MutationObserver(() => {
+		scheduleSyncMeasuredWorkarea();
+	});
+	dockMountObserver.observe(root, {childList: true, subtree: false});
+	window.addEventListener('vibeos:native-shell-painted', scheduleSyncMeasuredWorkarea);
 	window.addEventListener('resize',schedulePanelOcclusion);
 	const scheduleIdleAfterPaint = (task: () => void, timeout = 1500, fallbackDelay = 0): void => {
 		const schedule = (): void => {
@@ -525,10 +560,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	let dockInsets: PanelInsets = {top: 0, right: 0, bottom: 0, left: 0};
 	const applyWorkarea = (raw: PanelInsets, preserveHtmlWindows = false): void => {
 		rawWorkarea = {...raw};
+		// Include live measured top panel and bottom dock heights (even autohide-intelligently
+		// docks like panel-2) so --vo-workarea-top/bottom, initial VM placement, and maximize
+		// all clear both bars cleanly.
+		const measuredTop = measureTopPanelInset();
+		const measuredBottom = measureBottomDockInset();
 		const next: PanelInsets = {
-			top: Math.max(raw.top, dockInsets.top, xfwmOption('/general/margin_top')),
+			top: Math.max(raw.top, dockInsets.top, measuredTop, xfwmOption('/general/margin_top')),
 			right: Math.max(raw.right, dockInsets.right, xfwmOption('/general/margin_right')),
-			bottom: Math.max(raw.bottom, dockInsets.bottom, xfwmOption('/general/margin_bottom')),
+			bottom: Math.max(raw.bottom, dockInsets.bottom, measuredBottom, xfwmOption('/general/margin_bottom')),
 			left: Math.max(raw.left, dockInsets.left, xfwmOption('/general/margin_left')),
 		};
 		for(const edge of ['top', 'right', 'bottom', 'left'] as const)
@@ -553,6 +593,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(changed){gtkWmLayoutChanged();wmHostChanged();}
 		schedulePanelOcclusion();
 	};
+	syncMeasuredWorkareaFn = (): void => {
+		const measuredTop = measureTopPanelInset();
+		const measuredBottom = measureBottomDockInset();
+		const wantTop = Math.max(rawWorkarea.top, dockInsets.top, measuredTop, xfwmOption('/general/margin_top'));
+		const wantBottom = Math.max(rawWorkarea.bottom, dockInsets.bottom, measuredBottom, xfwmOption('/general/margin_bottom'));
+		if(wantTop !== workarea.top || wantBottom !== workarea.bottom){
+			applyWorkarea(rawWorkarea, true);
+		}
+	};
+	observeDockElements();
 	xfconf.subscribe((change) => {
 		if(/^\/general\/margin_/.test(change.path))applyWorkarea(rawWorkarea);
 	}, {channel: 'xfwm4'});
@@ -3302,7 +3352,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// (Alt+F4, Ctrl+A/C/V/X/Z/S/F, Shift+Arrows, etc.) pass straight to the VM instead of
 	// being intercepted by xfwm4/xfce desktop bindings.
 	const isVmKeyboardActive = (event: KeyboardEvent): boolean => {
-		if(event.metaKey || (event.ctrlKey && event.altKey))return false;
+		if(event.ctrlKey && event.altKey)return false;
+		// Forward Meta+R (Windows Run dialog) to a focused VM instead of triggering host xfce4-appfinder.
+		const isMetaR = event.metaKey && !event.ctrlKey && !event.altKey && (event.code === 'KeyR' || event.key.toLowerCase() === 'r');
+		if(event.metaKey && !isMetaR)return false;
 		const target = event.target;
 		const blockedSelector = 'input, textarea, select, [contenteditable="true"], [role="menu"], .vibebox-dialog, .vibebox-menu-popup, .vo-xfce-shortcut-capture';
 		if(target instanceof Element && target.closest(blockedSelector))return false;
@@ -3491,6 +3544,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(desktopResizeFrame)return;
 		desktopResizeFrame = requestAnimationFrame(() => {
 			desktopResizeFrame = 0;
+			syncMeasuredWorkareaFn();
 			const vw = window.innerWidth;
 			const vh = window.innerHeight;
 			const nodes = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')];

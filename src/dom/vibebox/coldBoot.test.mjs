@@ -70,7 +70,7 @@ if (typeof globalThis.localStorage === 'undefined') {
 const { shouldRestoreSavedState, shouldHoldSplashForBoot, selectBootDrive } = await import('./vibeDosBridge.ts');
 const { rustEngineFallbackReason } = await import('./vibeRustEngine.ts');
 const { buildNewVmConfig, vbOsIconFile } = await import('./wizard.ts');
-const { vibeBoxStore } = await import('./model.ts');
+const { createDefaultVms, vibeBoxStore } = await import('./model.ts');
 
 function makeBootSector(bootable = true) {
 	const buf = new Uint8Array(512);
@@ -296,4 +296,23 @@ test('vibeBoxStore persists settings roundtrip for CPU, RAM, VRAM, 3D, audio, ne
 	assert.equal(afterEject?.storage.cdrom, undefined);
 
 	vibeBoxStore.removeVm('settings-roundtrip-vm');
+});
+
+test('createDefaultVms preserves cpuCount=1 on 1-vCPU presets', () => {
+	const defaults = createDefaultVms();
+	const byId = new Map(defaults.map((vm) => [vm.id, vm]));
+	for (const id of [
+		'vibedos-wince211',
+		'vibedos-wince3',
+		'vibedos-wince500',
+		'vibedos-wince600',
+		'vibedos-wince800',
+		'vibedos-winnt31',
+		'vibedos-winxp-x64',
+		'vibedos-win101',
+	]) {
+		const vm = byId.get(id);
+		assert.ok(vm, `missing preset ${id}`);
+		assert.equal(vm.cpuCount, 1, `expected ${id}.cpuCount === 1, got ${vm.cpuCount}`);
+	}
 });

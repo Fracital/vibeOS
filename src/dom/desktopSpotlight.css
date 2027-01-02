@@ -71,6 +71,30 @@ html[data-gtk-palette='light'] .vo-spotlight {
 	pointer-events: auto;
 }
 
+/* Keep the card visually empty and click-through until an ad creative fills
+   or a fallback card renders so no blank dark box or Support Us button covers
+   VM resize corners before load. */
+.vo-spotlight:not(.vo-spotlight-filled) {
+	background: transparent;
+	box-shadow: none;
+	pointer-events: none;
+}
+
+.vo-spotlight:not(.vo-spotlight-filled) .vo-spotlight-header {
+	visibility: hidden;
+	pointer-events: none;
+}
+
+.vo-spotlight:not(.vo-spotlight-filled) .vo-spotlight-stage {
+	pointer-events: none;
+}
+
+/* Never intercept clicks while any window is being moved or resized. */
+#vibeos-root:has(.vo-xfwm-resizing, .vo-xfwm-moving) .vo-spotlight,
+body.vo-resizing .vo-spotlight {
+	pointer-events: none !important;
+}
+
 .vo-spotlight-header {
 	display: flex;
 	flex-direction: column;

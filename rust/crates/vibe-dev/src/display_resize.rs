@@ -5683,6 +5683,13 @@ impl DisplayResizer {
 					polls: 0,
 					aborted: false,
 				});
+				if hw.chip.kbd_queue_len().0 == 0 {
+					// Nudge Win3.1's message loop (Left Ctrl break) immediately so idle
+					// GetMessage/WaitMessage returns into the armed entry trap before the
+					// host pump burns its slice budget spinning with halted=false.
+					hw.chip.push_scancode(0x9D);
+					hw.service();
+				}
 			}
 		}
 
@@ -5739,7 +5746,9 @@ impl DisplayResizer {
 				batch.polls = batch.polls.saturating_add(1);
 				if batch.polls > 600 {
 					timed_out_entry = true;
-				} else if cpu.sys.halted && batch.polls % 4 == 1 && hw.chip.kbd_queue_len().0 == 0 {
+				} else if (cpu.sys.halted && batch.polls % 4 == 1 || batch.polls % 16 == 1)
+					&& hw.chip.kbd_queue_len().0 == 0
+				{
 					need_wake = true;
 				}
 			}
@@ -5754,6 +5763,7 @@ impl DisplayResizer {
 		if timed_out_entry {
 			// No call is in flight yet (saved is None), so the guest stack does not point to
 			// TRAP_RET. Safe to disarm entry hooks and drop the batch.
+			self.note("Win16 resize batch timed out waiting for entry trap".to_string());
 			self.disarm_win16(hw);
 			self.win16_batch = None;
 			self.win16_pending_resize = None;
@@ -7483,5 +7493,39 @@ mod tests {
 		// Request matching current SVGA size cancels the stale pending resize.
 		assert!(resizer.request_win31(&m.cpu, &mut m.board.hw, 1024, 768));
 		assert_eq!(resizer.win16_pending_resize, None);
+	}
+
+	#[test]
+	fn win16_poll_wakes_unhalted_guest_periodically() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		m.cpu.sys.halted = false;
+
+		let mut resizer = DisplayResizer::default();
+		resizer.win16_batch = Some(Win16ResizeBatch {
+			hooks: Vec::new(),
+			ret_sel: 0x0008,
+			ret_off: 0x0100,
+			ret_phys: [0, 0, 0],
+			ret_orig: [0x90, 0x90, 0x90],
+			ret_armed: false,
+			calls: Vec::new(),
+			saved: None,
+			in_flight_instrs: 0,
+			polls: 0,
+			aborted: false,
+		});
+
+		assert_eq!(m.board.hw.chip.kbd_queue_len().0, 0);
+		resizer.poll_win16(&m.cpu, &mut m.board.hw, 250_000);
+		assert!(m.board.hw.chip.kbd_queue_len().0 > 0);
 	}
 }

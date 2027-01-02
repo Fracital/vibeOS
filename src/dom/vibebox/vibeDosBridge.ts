@@ -374,6 +374,9 @@ const evictedSnapshotPathHashes = new Set<string>();
 const snapshotPrefetchInFlight = new Map<string, Promise<void>>();
 const snapshotBytesInFlight = new Map<string, Promise<ArrayBuffer | null>>();
 const snapshotRevalidateInFlight = new Set<string>();
+const snapshotRecentBytes = new Map<string, { buf: ArrayBuffer; expiresAt: number }>();
+const RECENT_SNAPSHOT_TTL_MS = 60_000;
+const RECENT_SNAPSHOT_MAX_BYTES = 64 * 1024 * 1024;
 
 export interface VdsShardChunkRef {
 	hash: string;
@@ -758,6 +761,7 @@ export function resetSnapshotCacheStateForTest(): void {
 	snapshotPrefetchInFlight.clear();
 	snapshotBytesInFlight.clear();
 	snapshotRevalidateInFlight.clear();
+	snapshotRecentBytes.clear();
 	legacySnapshotCachesPurged = false;
 }
 
@@ -963,6 +967,42 @@ async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Pro
 const MISSING_SNAPSHOT_TTL_MS = 5 * 60_000;
 const snapshotMissingUntil = new Map<string, number>();
 
+function readRecentSnapshotBytes(url: string): ArrayBuffer | null {
+	const entry = snapshotRecentBytes.get(url);
+	if (!entry) return null;
+	if (Date.now() >= entry.expiresAt) {
+		snapshotRecentBytes.delete(url);
+		return null;
+	}
+	return entry.buf.slice(0);
+}
+
+function rememberRecentSnapshotBytes(url: string, buf: ArrayBuffer): void {
+	if (buf.byteLength > RECENT_SNAPSHOT_MAX_BYTES) return;
+	const now = Date.now();
+	let total = 0;
+	for (const [k, v] of snapshotRecentBytes) {
+		if (now >= v.expiresAt) {
+			snapshotRecentBytes.delete(k);
+		} else {
+			total += v.buf.byteLength;
+		}
+	}
+	const existing = snapshotRecentBytes.get(url);
+	if (existing) {
+		total -= existing.buf.byteLength;
+		snapshotRecentBytes.delete(url);
+	}
+	while (total + buf.byteLength > RECENT_SNAPSHOT_MAX_BYTES && snapshotRecentBytes.size > 0) {
+		const oldestKey = snapshotRecentBytes.keys().next().value;
+		if (oldestKey === undefined) break;
+		const oldest = snapshotRecentBytes.get(oldestKey);
+		if (oldest) total -= oldest.buf.byteLength;
+		snapshotRecentBytes.delete(oldestKey);
+	}
+	snapshotRecentBytes.set(url, { buf: buf.slice(0), expiresAt: now + RECENT_SNAPSHOT_TTL_MS });
+}
+
 function startSnapshotBytesFetch(
 	versionedUrl: string,
 	cache: Cache | null,
@@ -984,17 +1024,25 @@ function startSnapshotBytesFetch(
 			return null;
 		}
 		snapshotMissingUntil.delete(versionedUrl);
+		let cachePutFailed = false;
+		let cachePutPromise: Promise<void> | null = null;
 		if (cache) {
 			try {
 				const toCache = res.clone();
-				void cache.put(versionedUrl, toCache).catch(() => {
-					// Ignore quota or storage errors.
+				// Await cache.put before clearing snapshotBytesInFlight so a caller racing
+				// prefetchSnapshot always sees either the in-flight promise or the cached entry.
+				cachePutPromise = cache.put(versionedUrl, toCache).catch(() => {
+					cachePutFailed = true;
 				});
 			} catch {
-				// Ignore clone or cache errors.
+				cachePutFailed = true;
 			}
 		}
-		return await res.arrayBuffer();
+		const [buf] = await Promise.all([res.arrayBuffer(), cachePutPromise ?? Promise.resolve()]);
+		if (!cache || cachePutFailed) {
+			rememberRecentSnapshotBytes(versionedUrl, buf);
+		}
+		return buf;
 	})().finally(() => {
 		snapshotBytesInFlight.delete(versionedUrl);
 	});
@@ -1017,6 +1065,8 @@ export async function fetchCachedSnapshotBytes(
 		const shared = await awaitWithAbort(inFlightBytes, signal);
 		return shared ? shared.slice(0) : null;
 	}
+	const recent = readRecentSnapshotBytes(versionedUrl);
+	if (recent) return recent;
 	if (cache) {
 		if (hash) {
 			void evictStaleSnapshotOnce(cache, versionedUrl, hash).catch(() => {});
@@ -1041,6 +1091,8 @@ export async function fetchCachedSnapshotBytes(
 				const shared = await awaitWithAbort(afterShared, signal);
 				if (shared) return shared.slice(0);
 			}
+			const afterRecent = readRecentSnapshotBytes(versionedUrl);
+			if (afterRecent) return afterRecent;
 			try {
 				const afterPrefetch = await cache.match(versionedUrl);
 				if (afterPrefetch && afterPrefetch.ok) {
@@ -1069,6 +1121,7 @@ export function prefetchSnapshot(stateImageUrl: string): void {
 			await snapshotBytesInFlight.get(versionedUrl);
 			return;
 		}
+		if (readRecentSnapshotBytes(versionedUrl)) return;
 		if (!cache) return;
 		snapshotPrefetchInFlight.set(versionedUrl, task);
 		if (hash) {
@@ -3706,7 +3759,7 @@ export class VibeDosSession implements VmSession {
 		if (hasVds1Magic(buf)) {
 			const meta = inspectVdsSnapshotHeader(buf);
 			const vmRamMb = Math.max(16, Math.min(VIBEDOS_MAX_MEMORY_MB, this.config.memoryMb || 64));
-			const vmCpuCount = Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 2)));
+			const vmCpuCount = Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 1)));
 			const compat = checkSnapshotCompatibility(meta, vmRamMb, vmCpuCount);
 			if (!compat.supported || !compat.compatible) {
 				throw new Error(compat.reason ?? 'Snapshot is incompatible with current VM settings.');
@@ -3827,7 +3880,7 @@ export class VibeDosSession implements VmSession {
 			startedAt: this.startedAt,
 			uptimeMs: this.startedAt ? Date.now() - this.startedAt : 0,
 			memoryMb: this.config.memoryMb,
-			cpuCount: Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 2))),
+			cpuCount: Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 1))),
 			engine: this.engine,
 			net: { txPackets: 0, rxPackets: 0, txBytes: 0, rxBytes: 0 },
 			diskReads: this.diskReads,

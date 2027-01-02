@@ -789,3 +789,61 @@ test('resolveDockAwareWorkarea reserves top panel and bottom dock and keeps 1280
 	assert.match(src, /if \(!immediate && isWindowInteractivelyMovingOrResizing\(windowHandle\.element\)\)/);
 	assert.match(src, /resolveDockAwareWorkarea\(/);
 });
+
+test('computeAspectLockedWindowBounds never grows wince211 height (+21px) or snaps back on shrink drag', () => {
+	const workarea = { left: 0, top: 27, width: 1280, height: 724 };
+	// wince211 is 320x200 (1.6:1); with minOuter 420x320 and chrome 2x80, minGuest is 418x240.
+	const wince211Shrink = computeAspectLockedWindowBounds({
+		viewportWidth: 418,
+		viewportHeight: 240,
+		prevViewportWidth: 418,
+		prevViewportHeight: 261,
+		guestWidth: 320,
+		guestHeight: 200,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea,
+		currentLeft: 200,
+		currentTop: 100,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(wince211Shrink.viewportWidth, 418);
+	assert.equal(wince211Shrink.viewportHeight, 240, 'wince211 shrink drag must not grow height back to 261');
+	assert.equal(wince211Shrink.outerHeight, 320);
+
+	// Repeated min-size clamp with no delta must also stay at 240.
+	const wince211Clamp = computeAspectLockedWindowBounds({
+		viewportWidth: 418,
+		viewportHeight: 240,
+		guestWidth: 320,
+		guestHeight: 200,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea,
+		currentLeft: 200,
+		currentTop: 100,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(wince211Clamp.viewportHeight, 240);
+
+	// wince100 (480x240, 2.0:1) shrink width from 480 to 418 must not snap width back up to 480.
+	const wince100Shrink = computeAspectLockedWindowBounds({
+		viewportWidth: 418,
+		viewportHeight: 240,
+		prevViewportWidth: 480,
+		prevViewportHeight: 240,
+		guestWidth: 480,
+		guestHeight: 240,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea,
+		currentLeft: 200,
+		currentTop: 100,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(wince100Shrink.viewportWidth, 418);
+	assert.equal(wince100Shrink.viewportHeight, 240);
+});

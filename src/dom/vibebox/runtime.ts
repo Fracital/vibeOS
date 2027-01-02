@@ -176,6 +176,7 @@ class WinCe100Session implements VmSession {
 		};
 		getPerfStats?: () => {
 			paintedFrames: number;
+			hostFps?: number;
 			instructions: number;
 			memoryMb: number;
 			processes: Array<{
@@ -193,6 +194,9 @@ class WinCe100Session implements VmSession {
 	private running = false;
 	private paused = false;
 	private startedAt: number | null = null;
+	private lastPerfSampleAt = 0;
+	private lastPerfSampleFrames = 0;
+	private lastHostFps = 0;
 	private audioMuted = false;
 	private cableConnected = true;
 	private netStats = {
@@ -280,6 +284,9 @@ class WinCe100Session implements VmSession {
 		this.running = false;
 		this.paused = false;
 		this.startedAt = null;
+		this.lastPerfSampleAt = 0;
+		this.lastPerfSampleFrames = 0;
+		this.lastHostFps = 0;
 	}
 
 	async stop(): Promise<void> {
@@ -369,11 +376,31 @@ class WinCe100Session implements VmSession {
 		throw new Error('Windows CE 1.0 viewport session does not support state snapshots.');
 	}
 	getPerfStats() {
-		return this.handle?.getPerfStats?.() ?? {
-			paintedFrames: 0,
-			instructions: 0,
-			memoryMb: this.config.memoryMb,
-			processes: [],
+		const raw = this.handle?.getPerfStats?.();
+		const paintedFrames = raw?.paintedFrames ?? 0;
+		const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+		if (typeof raw?.hostFps === 'number' && Number.isFinite(raw.hostFps)) {
+			this.lastHostFps = Math.max(0, raw.hostFps);
+			this.lastPerfSampleAt = now;
+			this.lastPerfSampleFrames = paintedFrames;
+		} else if (this.lastPerfSampleAt === 0) {
+			this.lastPerfSampleAt = now;
+			this.lastPerfSampleFrames = paintedFrames;
+		} else {
+			const dtMs = now - this.lastPerfSampleAt;
+			if (dtMs >= 200) {
+				const df = Math.max(0, paintedFrames - this.lastPerfSampleFrames);
+				this.lastHostFps = (df * 1000) / dtMs;
+				this.lastPerfSampleAt = now;
+				this.lastPerfSampleFrames = paintedFrames;
+			}
+		}
+		return {
+			paintedFrames,
+			hostFps: this.paused ? 0 : this.lastHostFps,
+			instructions: raw?.instructions ?? 0,
+			memoryMb: raw?.memoryMb ?? this.config.memoryMb,
+			processes: raw?.processes ?? [],
 		};
 	}
 	getStats() {
@@ -2437,7 +2464,7 @@ export function launchVmRuntime(
 					if (session instanceof WinCe100Session) {
 						const cePerf = session.getPerfStats();
 						return {
-							hostFps: stats.paused ? 0 : null,
+							hostFps: stats.paused ? 0 : cePerf.hostFps,
 							guestFrames: cePerf.paintedFrames,
 							instructions: cePerf.instructions,
 							net: {

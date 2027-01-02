@@ -2317,10 +2317,10 @@
 
 #vibeos-root:not([data-native-shell='native']) .vo-window.vibebox-window-seamless {
 	position: fixed !important;
-	top: 26px !important;
-	left: 0 !important;
-	right: 0 !important;
-	bottom: 0 !important;
+	top: var(--vo-workarea-top, 26px) !important;
+	left: var(--vo-workarea-left, 0px) !important;
+	right: var(--vo-workarea-right, 0px) !important;
+	bottom: var(--vo-workarea-bottom, 0px) !important;
 	width: auto !important;
 	height: auto !important;
 }
@@ -2376,24 +2376,35 @@
 }
 
 /* Keep window resize handles strictly outside vibeBox VM viewports so the
-   bottom edge (Windows taskbar, Start button, system tray) never reverts to host resize cursors. */
+   bottom edge (Windows taskbar, Start button, system tray) never reverts to host resize cursors,
+   while covering the outer border and giving generous grab margin. */
+.vo-window:has(.vibebox-runtime) > .vo-resize-left {
+	left: -10px;
+	width: 12px;
+}
+
+.vo-window:has(.vibebox-runtime) > .vo-resize-right {
+	right: -10px;
+	width: 12px;
+}
+
 .vo-window:has(.vibebox-runtime) > .vo-resize-bottom {
-	bottom: -9px;
-	height: 9px;
+	bottom: -10px;
+	height: 11px;
 }
 
 .vo-window:has(.vibebox-runtime) > .vo-resize-bottom-left {
-	bottom: -10px;
-	left: -10px;
-	width: 10px;
-	height: 10px;
+	bottom: -11px;
+	left: -11px;
+	width: 14px;
+	height: 14px;
 }
 
 .vo-window:has(.vibebox-runtime) > .vo-resize-bottom-right {
-	bottom: -10px;
-	right: -10px;
-	width: 10px;
-	height: 10px;
+	bottom: -11px;
+	right: -11px;
+	width: 14px;
+	height: 14px;
 }
 
 .vo-window:has(.vibebox-runtime:fullscreen) > .vo-resize {

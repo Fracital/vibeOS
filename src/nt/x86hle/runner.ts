@@ -280,6 +280,8 @@ export interface X86HleRunOptions {
 	// start-up is over (the first-window rule), so run-once start-up code is never compiled.
 	// 'aot-first' is the default (see the constructor).
 	jitTiering?: 'background' | 'first-window' | 'eager' | 'interp-only' | 'aot-first';
+	// Set false to skip AOT shard/index manifest lookups and prefetching for images with no AOT blobs.
+	enableAot?: boolean;
 	// how long the first slice waits for the exe's and its DLLs' AOT modules before running
 	// (default 250 ms): warm modules come from CacheStorage and bind within it, so the image
 	// starts on AOT code instead of interpreting until the bind lands
@@ -855,6 +857,7 @@ export class X86HleKernel {
 	private backgroundJit = false;
 	// AOT modules requested by loadExe; the first frame waits up to aotWaitMs for them
 	private aotPending: Promise<void>[] = [];
+	private readonly enableAot: boolean;
 	private readonly aotWaitMs: number;
 
 	get is64Bit(): boolean {
@@ -1123,7 +1126,8 @@ export class X86HleKernel {
 		const aotFirst = jitEnabled && tiering === 'aot-first';
 		const eagerDeferWasm = jitEnabled && tiering === 'eager';
 		this.backgroundJit = jitEnabled && tiering === 'background';
-		this.aotWaitMs = options.aotWaitMs ?? 250;
+		this.enableAot = options.enableAot ?? true;
+		this.aotWaitMs = this.enableAot ? (options.aotWaitMs ?? 250) : 0;
 		if (this.backgroundJit) {
 			// the JS JIT compiles inline at its own threshold (8 executions) unless jitDeferJs:
 			// queueing its blocks for the between-frame drain left them to the slower small wasm
@@ -1837,7 +1841,9 @@ export class X86HleKernel {
 				);
 				for (const [dll, dllBytes] of prefetched.files) this.setMountedBundleFile(dll, dllBytes);
 				const res = this.moduleLoader.loadDll(name, bytes, (dep) => this.resolveDllBytesSync(dep));
-				this.cpu.prefetchAotForPe(bytes, res.module.loadBase);
+				if (this.enableAot) {
+					this.cpu.prefetchAotForPe(bytes, res.module.loadBase);
+				}
 				this.setupStaticTlsForLoadedModules();
 				this.recordLoadedModules(this.mountedCwdWin);
 				await this.attachMuiSatellites(slashIdx >= 0 ? new Map([[res.module.loadBase, name.slice(0, slashIdx)]]) : undefined);
@@ -2073,13 +2079,15 @@ export class X86HleKernel {
 			this.cpu.halted = false;
 			if (this.jit) this.jit.invalidateAll();
 			this.cpu.jit.clear();
-			this.aotPending.push(this.cpu.prefetchAotForPe(bytes, loaded.loadBase));
-			// the real DLLs the exe imports statically (mfc42, the app's own DLLs) run guest code
-			// from the first instruction too, so their AOT modules are fetched with the exe's
-			for (const mod of this.moduleLoader.listModules()) {
-				if (!mod.isDll) continue;
-				const dllBytes = this.resolveDllBytesSync(mod.name);
-				if (dllBytes) this.aotPending.push(this.cpu.prefetchAotForPe(dllBytes, mod.loadBase));
+			if (this.enableAot) {
+				this.aotPending.push(this.cpu.prefetchAotForPe(bytes, loaded.loadBase));
+				// the real DLLs the exe imports statically (mfc42, the app's own DLLs) run guest code
+				// from the first instruction too, so their AOT modules are fetched with the exe's
+				for (const mod of this.moduleLoader.listModules()) {
+					if (!mod.isDll) continue;
+					const dllBytes = this.resolveDllBytesSync(mod.name);
+					if (dllBytes) this.aotPending.push(this.cpu.prefetchAotForPe(dllBytes, mod.loadBase));
+				}
 			}
 		}
 

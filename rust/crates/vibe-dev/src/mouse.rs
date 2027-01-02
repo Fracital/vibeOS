@@ -182,6 +182,14 @@ impl MouseRouter {
 		self.wince_mode
 	}
 
+	/// Returns true when `wince_mode` is enabled or when the chipset matches Windows CE's
+	/// unique PIC vector bases (`0x40`/`0x48`), preventing stale host era flags from routing
+	/// CE 7/2013 guests to `UsbTablet` or disabling 2x-accel compensation.
+	#[inline]
+	fn is_wince_chip(&self, chip: &Chipset) -> bool {
+		self.wince_mode || (chip.pic[0].vector_base == 0x40 && chip.pic[1].vector_base == 0x48)
+	}
+
 	pub fn last_pos(&self) -> Option<(u32, u32)> {
 		match (self.last_x, self.last_y) {
 			(Some(x), Some(y)) => Some((x.max(0.0).round() as u32, y.max(0.0).round() as u32)),
@@ -236,7 +244,7 @@ impl MouseRouter {
 	}
 
 	fn push_ps2_delta(&self, chip: &mut Chipset, dx: i32, dy: i32, buttons: u8, prev_buttons: u8) {
-		if self.wince_mode {
+		if self.is_wince_chip(chip) {
 			Self::push_ps2_wince_exact(chip, dx, dy, buttons, prev_buttons);
 		} else {
 			Self::push_ps2_unaccel(chip, dx, dy, buttons, prev_buttons);
@@ -246,7 +254,7 @@ impl MouseRouter {
 	fn push_ps2_home(&self, chip: &mut Chipset, w: u32, h: u32, buttons: u8) {
 		let hx = -(w as i32 + 32);
 		let hy = h as i32 + 32;
-		if self.wince_mode {
+		if self.is_wince_chip(chip) {
 			Self::push_ps2_wince_exact(chip, hx, hy, buttons, buttons);
 		} else {
 			Self::push_ps2_unaccel(chip, hx, hy, buttons, buttons);
@@ -308,7 +316,7 @@ impl MouseRouter {
 		}
 		// WinCE USB HID mouse drivers interpret the 0..32767 tablet coordinates as signed relative
 		// deltas, pinning the cursor to the bottom-right corner. Prefer PS/2 AUX when active.
-		if usb_tablet.is_active() && !(self.wince_mode && chip.aux_reporting()) {
+		if usb_tablet.is_active() && !(self.is_wince_chip(chip) && chip.aux_reporting()) {
 			return MouseTransport::UsbTablet;
 		}
 		if chip.aux_reporting() {
@@ -442,7 +450,7 @@ impl MouseRouter {
 				if (t.chip.kbd_command & 2) == 0 {
 					t.chip.set_aux_state(true, true, Some(true));
 				}
-				let wince = self.wince_mode;
+				let wince = self.is_wince_chip(t.chip);
 				self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, prev| {
 					if is_home {
 						if wince {
@@ -488,7 +496,7 @@ impl MouseRouter {
 					if !t.chip.aux_reporting() || (t.chip.kbd_command & 2) == 0 {
 						t.chip.set_aux_state(true, true, Some(true));
 					}
-					let wince = self.wince_mode;
+					let wince = self.is_wince_chip(t.chip);
 					self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, prev| {
 						if is_home {
 							if wince {
@@ -9942,6 +9950,51 @@ mod tests {
 			router.select_transport(&chip, &serial, &inport, &usb, &vmm, &win32k),
 			MouseTransport::Ps2Aux
 		);
+	}
+
+	#[test]
+	fn wince_pic_vector_base_prefers_ps2_over_usb_tablet_even_without_flag() {
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		chip.set_aux_state(true, true, Some(true));
+		chip.pic[0].vector_base = 0x40;
+		chip.pic[1].vector_base = 0x48;
+		usb.import(&serde_json::json!({
+			"usbCmd": 1,
+			"portSc1": 0x05,
+			"configuration": 1,
+			"frBaseAdd": 0x1000
+		}));
+		assert!(usb.is_active());
+
+		let mut router = MouseRouter::default();
+		assert!(!router.wince_mode());
+		assert_eq!(
+			router.select_transport(&chip, &serial, &inport, &usb, &vmm, &win32k),
+			MouseTransport::Ps2Aux
+		);
+		router.set_last_pos(100.0, 100.0);
+		let tr = {
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 800,
+				screen_h: 600,
+			};
+			router.move_abs(&mut targets, 120.0, 110.0, 1)
+		};
+		assert_eq!(tr, MouseTransport::Ps2Aux);
+		let pkts = drain_ps2_3byte_packets(&mut chip);
+		assert_eq!(sim_wince_displacement(&pkts), (20, -10));
+		assert_eq!(pkts.last().map(|p| p.2), Some(1));
 	}
 
 	#[test]

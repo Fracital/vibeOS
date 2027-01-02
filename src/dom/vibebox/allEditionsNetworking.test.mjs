@@ -140,4 +140,9 @@ test('WinCe100Session and mountWinCe100InViewport wire live Wisp networking to b
 	assert.ok(mountSrc.includes('setCableConnected'), 'mountWinCe100InViewport must expose setCableConnected');
 	assert.ok(mountSrc.includes('getNetStats'), 'mountWinCe100InViewport must expose getNetStats');
 	assert.ok(mountSrc.includes("backend: 'wisp'"), 'mountWinCe100InViewport must report backend: wisp');
+	const disableAotMatches = mountSrc.match(/\benableAot:\s*false\b/g) ?? [];
+	assert.equal(disableAotMatches.length, 3, 'mountWinCe100InViewport must pass enableAot: false for filesys, shell32, and child kernels');
+	assert.ok(mountSrc.includes('raw.cpu?.instructionCount'), 'mountWinCe100InViewport must read cpu.instructionCount');
+	assert.ok(mountSrc.includes('hostFps: lastHostFps'), 'mountWinCe100InViewport must expose computed hostFps');
+	assert.ok(runtimeSrc.includes('hostFps: stats.paused ? 0 : cePerf.hostFps'), 'runtime.ts must pass WinCe100Session hostFps to perf overlay');
 });

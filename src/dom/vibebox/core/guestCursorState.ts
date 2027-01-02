@@ -316,7 +316,9 @@ export const XP_LOGICAL_CURSOR_LAYOUT: NtLogicalCursorLayout = {
 	curMask: 0x28,
 	curColor: 0x2c,
 	tableHint: -69096,
-	logHint: -5068,
+	// In shipped winxp.vds.br, gptCursorAsync is 0xbf9aba38 and gpcurLogCurrent/gpcurPhysCurrent
+	// sit at 0xbf9aba20/0xbf9aba24 (-24/-20 bytes), far from gasyscur at 0xbf99ac50 (-69096).
+	logHint: -24,
 	gpqHint: 1024,
 	qSpcur: 0xe4,
 	win32kLo: 0xbf800000,
@@ -486,6 +488,20 @@ export class NtLogicalCursorState {
 				if (va >= table - 4 && va < tableEnd) continue;
 				found = this.logAt(ram, cr4, va);
 				log = va;
+			}
+			// On XP SP3, gpcurLogCurrent/gpcurPhysCurrent sit next to gptCursorAsync (~69 KiB away
+			// from gasyscur), so also search the window around asyncVa when table search misses.
+			for (let va = asyncVa - LOG_SEARCH; !found && va < asyncVa + LOG_SEARCH; va += 4) {
+				if (va >= table - 4 && va < tableEnd) continue;
+				found = this.logAt(ram, cr4, va);
+				log = va;
+			}
+			if (found) {
+				const initLog = this.rv(ram, cr4, log);
+				if (initLog > 0) {
+					const initId = this.cursorId(ram, cr4, initLog);
+					if (initId > 0) this.lastName = OCR_CURSOR_NAMES[initId] ?? null;
+				}
 			}
 			// When the cursor is hidden (e.g. iCursorLevel < 0 on tick 0), gpcurLogCurrent and
 			// gpcurPhysCurrent are both 0; accept the hinted slot so system cursors still get blanked.
@@ -693,6 +709,13 @@ export class NtLogicalCursorState {
 	private forceReshape(ram: Uint8Array, cr4: number): void {
 		const L = this.layout;
 		if (this.logVa !== 0) {
+			if (this.lastName === null) {
+				const cur = this.rv(ram, cr4, this.logVa);
+				if (cur > 0) {
+					const curId = this.cursorId(ram, cr4, cur);
+					if (curId > 0) this.lastName = OCR_CURSOR_NAMES[curId] ?? null;
+				}
+			}
 			for (const va of [this.logVa, this.logVa + 4]) {
 				const p = this.pa(ram, cr4, va);
 				if (p >= 0 && (p & 0xfff) <= 0xffc) ram[p] = ram[p + 1] = ram[p + 2] = ram[p + 3] = 0;

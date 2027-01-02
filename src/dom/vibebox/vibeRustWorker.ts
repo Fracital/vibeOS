@@ -716,6 +716,10 @@ function flushPendingDisplayResize(isInitial = false): void {
 	if (!pendingDisplayResize || !x || !h || !restoredMachine) return;
 	const { width, height } = pendingDisplayResize;
 	pendingDisplayResize = null;
+	if (isWinCeGuest()) {
+		emitScreenSize();
+		return;
+	}
 	if (isDisplayResizeActive() && width === lastRequestedResizeW && height === lastRequestedResizeH) {
 		return;
 	}
@@ -747,8 +751,27 @@ function ram(): Uint8Array {
 	return ramView;
 }
 
+function isWinCeGuestName(name: string | undefined): boolean {
+	return Boolean(name && /win(?:dows\s*)?ce|embedded\s*compact/i.test(name));
+}
+
+function isWinCeGuest(): boolean {
+	return cursorEraSet === 'wince' || isWinCeGuestName(guestName);
+}
+
+// Preserve Rust's hardware PIC-base WinCE detection (0x40/0x48) when vibeRustEngine sends
+// cursorEra='win9x' for WinCE presets (especially CE 7 and Compact 2013).
+function syncWinCeMode(): void {
+	if (!x || !h || !x.vibe_set_wince_mode) return;
+	if (isWinCeGuest()) {
+		x.vibe_set_wince_mode(h, 1);
+	} else if (cursorEraSet !== 'win9x') {
+		x.vibe_set_wince_mode(h, 0);
+	}
+}
+
 function syncWin16DisplayCursor(): void {
-	if (!x || !h || (cursorEraSet !== 'win31' && cursorEraSet !== 'win9x')) return;
+	if (!x || !h || isWinCeGuest() || (cursorEraSet !== 'win31' && cursorEraSet !== 'win9x')) return;
 	const rustSync = typeof x.vibe_sync_win16_display_cursor === 'function';
 	pointer.setRustManagesDisplayDrv(rustSync);
 	if (rustSync && hostDomCursorActive) {
@@ -809,7 +832,7 @@ function shouldSkipLegacyCursorScan(): boolean {
 	if (!lastGraphical || !x || !h) return true;
 	if ((x.vibe_ram_total_len ? x.vibe_ram_total_len(h) : x.vibe_ram_len(h)) >= LEGACY_SCAN_RAM_LIMIT) return true;
 	if (cursorEraSet === null || isModernCursorEra() || cursorEraSet === 'nt4' || cursorEraSet === 'wince' || cursorEraSet === 'reactos') return true;
-	return Boolean(guestName && /win(?:dows\s*)?ce|reactos/i.test(guestName));
+	return Boolean(guestName && /win(?:dows\s*)?ce|reactos/i.test(guestName)) || isWinCeGuestName(guestName);
 }
 
 function maybeNudgeEraseBakedCursor(): void {
@@ -820,7 +843,7 @@ function maybeNudgeEraseBakedCursor(): void {
 	const tr = x.vibe_mouse_transport?.(h) ?? 0;
 	// WinCE guests use Ps2Aux (5) with a slow 0x60 drain; a synthetic boot-time move_abs
 	// emits homing + corner IntelliMouse packets that flood IRQ12 and starve keyboard input.
-	if (tr === 5 && guestName && /win(?:dows\s*)?ce/i.test(guestName)) {
+	if (tr === 5 && isWinCeGuest()) {
 		needsCursorEraseNudge = false;
 		return;
 	}
@@ -1277,12 +1300,13 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	const ptr = x!.vibe_alloc(len) >>> 0;
 	if (!ptr) throw new Error(`restore: out of memory allocating ${len} bytes`);
 	memU8().set(raw, ptr);
-	x!.vibe_set_wince_mode?.(h, cursorEraSet === 'wince' ? 1 : 0);
+	syncWinCeMode();
 	x!.vibe_set_rust_cursor_suppression?.(h, shouldDisableRustCursorSuppression() ? 0 : 1);
 	const rc = x!.vibe_restore_snapshot(h, ptr, len);
 	x!.vibe_free(ptr, len);
 	reportFetches();
 	if (rc !== 0) throw new Error(str(x!.vibe_last_error(h), x!.vibe_last_error_len(h)) || 'restore failed');
+	syncWinCeMode();
 	ramView = null;
 	cachedDvBuf = null;
 	cachedDv = null;
@@ -1327,9 +1351,14 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	const restoredW = x!.vibe_get_screen_width(h);
 	const restoredH = x!.vibe_get_screen_height(h);
 	if (restoredW > 0 && restoredH > 0) {
-		const cx = Math.floor(restoredW / 2);
-		const cy = Math.floor(restoredH / 2);
-		x!.vibe_mouse_set_pos?.(h, cx, cy);
+		// Emit actual guest dimensions immediately so the canvas never stays at the 720x400 default
+		// while splashHold or an empty present defers the first frame.
+		emitScreenSize();
+		if (!isWinCeGuest()) {
+			const cx = Math.floor(restoredW / 2);
+			const cy = Math.floor(restoredH / 2);
+			x!.vibe_mouse_set_pos?.(h, cx, cy);
+		}
 	}
 	const hasInitialResize = Boolean(
 		initialResize &&
@@ -1353,7 +1382,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 		x!.vibe_run_ms(h, 500, 5.0);
 	}
 	pollCursor(now, true);
-	if (initialResizeDiffers) {
+	if (initialResizeDiffers && !isWinCeGuest()) {
 		// Arm the resize gate BEFORE tick-0 present so the restored wrong-aspect frame
 		// never flashes/stretches before the initial display resize runs.
 		pendingDisplayResize = { width: initialResize!.width, height: initialResize!.height };
@@ -1366,7 +1395,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	pollMicDemand();
 	initWispNet();
 	post({ type: 'restored', ms: performance.now() - t0 });
-	if (hasInitialResize && !initialResizeDiffers) {
+	if (hasInitialResize && !initialResizeDiffers && !isWinCeGuest()) {
 		// Inform EDID/VBE of the matching target size without invalidating or re-presenting
 		// the already-presented restored frame.
 		x!.vibe_request_display_resize(h, initialResize!.width, initialResize!.height);
@@ -2128,7 +2157,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			cursorEraSet = msg.set ?? null;
 			if (cursorEraSet && !lastValidCursorSet) lastValidCursorSet = cursorIconSetForEra(cursorEraSet);
 			if (x && h && !restoring) {
-				x.vibe_set_wince_mode?.(h, cursorEraSet === 'wince' ? 1 : 0);
+				syncWinCeMode();
 				x.vibe_set_rust_cursor_suppression?.(h, shouldDisableRustCursorSuppression() ? 0 : 1);
 				syncWin16DisplayCursor();
 			}

@@ -259,7 +259,7 @@ export class RustGuestPointer {
 			this.ntCursor.setLayout(XP_LOGICAL_CURSOR_LAYOUT);
 			this.ntCursor.noteCr3(this.core.reg(REG_CR3));
 			const logicalShape = this.ntCursor.read(ram, cr4, target.addr);
-			if (!shape && logicalShape) shape = logicalShape;
+			if ((!shape || shape.name === null) && logicalShape) shape = logicalShape;
 			if (this.hostDomCursorActive) {
 				if (this.ntCursor.isLocated()) {
 					this.ntCursor.blankSystemCursors(ram, cr4);

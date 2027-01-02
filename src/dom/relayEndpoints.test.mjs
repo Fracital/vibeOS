@@ -6,13 +6,12 @@ const relay = await import('./relayEndpoints.ts');
 test('relay endpoints: wisp.baby is primary with live WebSocket fallbacks (no SPA /wisp/ fallback)', () => {
 	assert.deepEqual([...relay.RELAY_ENDPOINTS], [
 		'wss://wisp.baby/',
-		'wss://wisp.mercurywork.shop/',
 		'wss://anura.pro/',
 	]);
 	assert.equal(relay.PRIMARY_RELAY, 'wss://wisp.baby/');
 	assert.equal(relay.getRelayUrl(), 'wss://wisp.baby/', 'selection starts on the primary without waiting');
 	assert.equal(relay.isKnownRelay('wss://wisp.baby/'), true);
-	assert.equal(relay.isKnownRelay('wss://wisp.mercurywork.shop/'), true);
+	assert.equal(relay.isKnownRelay('wss://wisp.mercurywork.shop/'), false);
 	assert.equal(relay.isKnownRelay('wss://anura.pro/'), true);
 	assert.equal(relay.isKnownRelay('wss://vibeos.fracit.al/wisp/'), false);
 	assert.equal(relay.isKnownRelay('wss://holywisp.fracit.al/'), false);
@@ -56,7 +55,6 @@ test('relay endpoints: supportsWebTransport disables WebTransport on WebSocket-o
 		relay.resetRelayHealthForTest();
 		assert.equal(relay.supportsWebTransport(), false);
 		assert.equal(relay.supportsWebTransport('wss://wisp.baby/'), false);
-		assert.equal(relay.supportsWebTransport('wss://wisp.mercurywork.shop/'), false);
 		assert.equal(relay.supportsWebTransport('wss://anura.pro/'), false);
 		assert.equal(relay.supportsWebTransport('wss://relay.example.test/'), true);
 	} finally {

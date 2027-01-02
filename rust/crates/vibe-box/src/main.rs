@@ -140,7 +140,27 @@ pub(crate) const PRESETS: &[Preset] = &[
 ];
 
 const VEXT_CATALOG_BASE: &str = "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents";
+const VEXT_EDGE_BASE: &str = "https://pages.eli.gift/vibedos/catalogs/extents";
 const VEXT_CACHE_VERSION: &str = "20261229";
+const VEXT_EDGE_CACHE_VERSION: &str = "20270101";
+
+// Mirrors PAGES_ELI_GIFT_EXTENTS in src/dom/vibebox/model.ts.
+fn is_edge_vext_spec(spec: &str) -> bool {
+	matches!(
+		spec,
+		"win95"
+			| "winme"
+			| "winnt31"
+			| "winxp-x64"
+			| "vista"
+			| "win2k"
+			| "win2k-smp"
+			| "win7"
+			| "win81"
+			| "win10"
+			| "win11"
+	)
+}
 
 fn expand_vext_spec(spec: &str) -> String {
 	if spec == "none"
@@ -152,6 +172,8 @@ fn expand_vext_spec(spec: &str) -> String {
 		|| spec.ends_with(".vext.br")
 	{
 		spec.to_string()
+	} else if is_edge_vext_spec(spec) {
+		format!("{VEXT_EDGE_BASE}/{spec}.vext.br?v={VEXT_EDGE_CACHE_VERSION}")
 	} else {
 		format!("{VEXT_CATALOG_BASE}/{spec}.vext.br?v={VEXT_CACHE_VERSION}")
 	}
@@ -805,13 +827,7 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 					}
 				}
 				if o.vext.is_none() {
-					o.vext = p.vext.map(|v| {
-						if v.starts_with("http://") || v.starts_with("https://") {
-							v.to_string()
-						} else {
-							format!("{VEXT_CATALOG_BASE}/{v}.vext.br?v={VEXT_CACHE_VERSION}")
-						}
-					});
+					o.vext = p.vext.map(expand_vext_spec);
 				}
 			}
 			None => {

@@ -14523,6 +14523,7 @@ export interface WinCe100ViewportCallbacks {
 
 export interface WinCe100PerfStats {
 	paintedFrames: number;
+	hostFps: number;
 	instructions: number;
 	memoryMb: number;
 	processes: Array<{
@@ -14583,6 +14584,9 @@ export function mountWinCe100InViewport(
 	let logicalW = 480;
 	let logicalH = 240;
 	let paintedFrames = 0;
+	let lastPerfSampleAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+	let lastPerfSampleFrames = 0;
+	let lastHostFps = 0;
 	let renderer: Win32HtmlRenderer | null = null;
 	const applyStageScale = (): void => {
 		const cw = outer.clientWidth || outer.getBoundingClientRect().width;
@@ -14771,20 +14775,42 @@ export function mountWinCe100InViewport(
 
 	const readKernelInstructions = (k: X86HleKernel | null): number => {
 		if (!k) return 0;
-		const raw = (k as unknown as { instructions?: number; totalInstructions?: number });
+		const raw = k as unknown as {
+			instructionCount?: number;
+			instructions?: number;
+			totalInstructions?: number;
+			x64Cpu?: { instructionCount?: number };
+			cpu?: { instructionCount?: number; instructions?: number };
+		};
+		if (typeof raw.x64Cpu?.instructionCount === 'number' && Number.isFinite(raw.x64Cpu.instructionCount)) {
+			return raw.x64Cpu.instructionCount;
+		}
+		if (typeof raw.cpu?.instructionCount === 'number' && Number.isFinite(raw.cpu.instructionCount)) {
+			return raw.cpu.instructionCount;
+		}
+		if (typeof raw.instructionCount === 'number' && Number.isFinite(raw.instructionCount)) {
+			return raw.instructionCount;
+		}
 		if (typeof raw.totalInstructions === 'number' && Number.isFinite(raw.totalInstructions)) {
 			return raw.totalInstructions;
 		}
 		if (typeof raw.instructions === 'number' && Number.isFinite(raw.instructions)) {
 			return raw.instructions;
 		}
-		const cpu = (k as unknown as { cpu?: { instructions?: number } }).cpu;
-		return typeof cpu?.instructions === 'number' && Number.isFinite(cpu.instructions)
-			? cpu.instructions
+		return typeof raw.cpu?.instructions === 'number' && Number.isFinite(raw.cpu.instructions)
+			? raw.cpu.instructions
 			: 0;
 	};
 
 	const getPerfStats = (): WinCe100PerfStats => {
+		const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+		const dtMs = now - lastPerfSampleAt;
+		if (dtMs >= 200) {
+			const df = Math.max(0, paintedFrames - lastPerfSampleFrames);
+			lastHostFps = (df * 1000) / dtMs;
+			lastPerfSampleAt = now;
+			lastPerfSampleFrames = paintedFrames;
+		}
 		const fsInsns = readKernelInstructions(filesysKernel);
 		const shInsns = readKernelInstructions(shellKernel);
 		let childInsns = 0;
@@ -14823,6 +14849,7 @@ export function mountWinCe100InViewport(
 		}
 		return {
 			paintedFrames,
+			hostFps: lastHostFps,
 			instructions: fsInsns + shInsns + childInsns,
 			memoryMb: 48 + childRuns.length * 16,
 			processes,
@@ -14938,6 +14965,7 @@ export function mountWinCe100InViewport(
 				commandLine: quoteWinArg(`${cwd}\\filesys.exe`),
 				compatProfile: 'win95',
 				jitTiering: bootConfig.jitTiering,
+				enableAot: false,
 				aotWaitMs: ce100AotWaitMs,
 				systemProvider: win32SystemProvider,
 				memoryMb: 24,
@@ -14997,6 +15025,7 @@ export function mountWinCe100InViewport(
 				commandLine: quoteWinArg(`${cwd}\\shell32.exe`),
 				compatProfile: 'win95',
 				jitTiering: bootConfig.jitTiering,
+				enableAot: false,
 				aotWaitMs: ce100AotWaitMs,
 				systemProvider: win32SystemProvider,
 				memoryMb: 24,
@@ -15070,6 +15099,7 @@ export function mountWinCe100InViewport(
 								commandLine: childCmd,
 								compatProfile: 'win95',
 								jitTiering: bootConfig.jitTiering,
+								enableAot: false,
 								aotWaitMs: ce100AotWaitMs,
 								systemProvider: win32SystemProvider,
 								memoryMb: 16,
@@ -15198,6 +15228,7 @@ export function mountWinCe100InViewport(
 			detachRenderer = renderer.attachToKernel(shKernel);
 			const initialTree = shKernel.getWindowTreeSnapshot();
 			renderer.renderWindowTree(initialTree);
+			paintedFrames += 1;
 			renderer.focusPrimaryWindow();
 			callbacks.onStatus?.('Running');
 
