@@ -1646,7 +1646,13 @@ export class VibeDosMachine {
 		// and height to a multiple of 2 so guest video drivers never reject the mode as invalid.
 		const alignedW = Math.max(640, Math.min(2560, Math.round(width / 8) * 8));
 		const alignedH = Math.max(480, Math.min(1600, Math.round(height / 2) * 2));
-		const size = this.svga.setPreferredDisplaySize(alignedW, alignedH);
+		// Do not mutate svga.preferredWidth/Height (which backs BIOS INT 10h 4F01h/4F02h for
+		// dynamic modes 0x0160/0x0161/0x0162) while an earlier ChangeDisplaySettings call is
+		// in-flight, or vbemp.sys reads the old ScreenStride while INT 10h sets the new xres.
+		const deferSvgaPref = !this.cpu.isLongMode64() && this.displayResizer.isInFlight();
+		const size = deferSvgaPref
+			? { width: alignedW, height: alignedH }
+			: this.svga.setPreferredDisplaySize(alignedW, alignedH);
 		const activeMode = this.svga.isEnabled() ? this.svga.getMode() : null;
 		const bpp = activeMode && activeMode.bpp >= 16 ? activeMode.bpp : 32;
 		this.vmmDev.setDisplayChangeRequest(size.width, size.height, bpp);

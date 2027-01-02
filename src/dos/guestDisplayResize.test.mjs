@@ -12,6 +12,7 @@ registerHooks({
 });
 
 const {
+	GuestDisplayResizer,
 	applyDynamicModePatches,
 	scanGuestDynamicModes,
 	updateNt4DmSlots,
@@ -188,4 +189,54 @@ test('PcBios INT 10h resolves dynamic alternate mode 0x0162 with matching SVGA p
 		assert.equal(mode.virtWidth, w);
 		assert.equal(mode.bpp, 32);
 	}
+});
+
+test('GuestDisplayResizer defers svga.setPreferredDisplaySize while ChangeDisplaySettings is in-flight', () => {
+	const memory = new DosMemory(4 << 20);
+	const svga = new BochsSvga();
+	svga.attachToMemory(memory);
+	svga.setPreferredDisplaySize(912, 684);
+	// Enable SVGA at 1024x768x32 so request() accepts resize calls.
+	svga.out16(0x01CE, 1); svga.out16(0x01CF, 1024);
+	svga.out16(0x01CE, 2); svga.out16(0x01CF, 768);
+	svga.out16(0x01CE, 3); svga.out16(0x01CF, 32);
+	svga.out16(0x01CE, 4); svga.out16(0x01CF, 0x41);
+	const cpu = new Cpu16(memory);
+	cpu.mmu.cr0 = 0x8000_0001;
+	const machine = {
+		cpu,
+		svga,
+		memory,
+		vmmDev: { getGuestFilterMask: () => 0, setDisplayChangeRequest: () => {} },
+		displayResizer: null,
+		displayResizer64: { isActive: () => false, request: () => {} },
+	};
+	const resizer = new GuestDisplayResizer();
+	machine.displayResizer = resizer;
+	assert.equal(resizer.isInFlight(), false);
+
+	// Simulate an in-flight 912x684 ChangeDisplaySettings call while 816x612 arrives.
+	resizer.inFlight = {
+		requestedWidth: 912,
+		requestedHeight: 684,
+		width: 912,
+		height: 684,
+		bpp: 32,
+		prevXres: 1024,
+		prevYres: 768,
+		shellState: null,
+	};
+	assert.equal(resizer.isInFlight(), true);
+
+	resizer.request(machine, 816, 612, 32);
+	// While in-flight, preferred display size MUST stay 912x684 so INT 10h matches vbemp slot.
+	assert.deepEqual(svga.getPreferredDisplaySize(), { width: 912, height: 684 });
+	assert.equal(resizer.pending.needsModePatch, true);
+
+	// Once inFlight completes, poll() updates preferredDisplaySize atomically with mode patch.
+	resizer.inFlight = null;
+	resizer.sincePoll = 10_000_000;
+	resizer.poll(machine, 10_000_000);
+	assert.deepEqual(svga.getPreferredDisplaySize(), { width: 816, height: 612 });
+	assert.equal(resizer.pending.needsModePatch, false);
 });

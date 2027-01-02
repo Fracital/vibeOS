@@ -1550,6 +1550,10 @@ export class GuestDisplayResizer {
 		return this.pending !== null || this.inFlight !== null;
 	}
 
+	isInFlight(): boolean {
+		return this.inFlight !== null;
+	}
+
 	reset(machine?: VibeDosMachine): void {
 		if (machine) {
 			this.disarmAllHooks(machine);
@@ -1679,6 +1683,7 @@ export class GuestDisplayResizer {
 		const req = this.pending;
 		if (req.needsModePatch) {
 			req.needsModePatch = false;
+			machine.svga.setPreferredDisplaySize(req.width, req.height);
 			this.patchGuestDynamicModes(machine, req.width, req.height);
 		}
 		req.polls++;
