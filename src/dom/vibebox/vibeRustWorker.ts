@@ -1247,7 +1247,12 @@ function fetchPackSync(drive: number, url: string): Uint8Array | null {
 }
 
 function preloadSmallExtentBasePacks(dev: CatalogExtentBlockDevice): void {
-	if (dev.packUrls.length === 0 || dev.packUrls.length > 48 || dev.sizeBytes > 64 * 1024 * 1024) return;
+	// Preload small disks (<= 48 packs and <= 64 MiB logical) and compact OS disks
+	// (<= 16 packs and <= 256 MiB logical, such as winnt31 at 9 packs / ~21 MiB compressed)
+	// in the background so first app launches do not stall inside synchronous fetchPackSync XHRs.
+	const isSmallLogical = dev.packUrls.length <= 48 && dev.sizeBytes <= 64 * 1024 * 1024;
+	const isCompactPackSet = dev.packUrls.length <= 16 && dev.sizeBytes <= 256 * 1024 * 1024;
+	if (dev.packUrls.length === 0 || (!isSmallLogical && !isCompactPackSet)) return;
 	const baseIds: number[] = [];
 	for (let i = 0; i < dev.packUrls.length; i++) {
 		if (/-base-\d+\.vpack(?:\.br)?$/i.test(dev.packUrls[i])) {

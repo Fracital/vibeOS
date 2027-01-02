@@ -8333,11 +8333,23 @@ mod tests {
 			brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut buf).ok()?;
 			Machine::restore(&buf, MachineConfig::default()).ok()
 		};
+		// Rebuilt win95.vds.br and win98.vds.br place Intel e1000 (8086:100E) at slot 3
+		// with ne2000.irq = 11; older RTL8029 (10EC:8029) snapshots sync from config[0x3C].
+		let expected_irq = |m: &Machine| -> u8 {
+			if let Some(dev) = m.board.hw.pci.device(3, 0) {
+				if dev.vendor_device() != (crate::e1000::VENDOR_ID, crate::e1000::DEVICE_ID)
+					&& (1..=15).contains(&dev.config[0x3C])
+				{
+					return dev.config[0x3C];
+				}
+			}
+			crate::ne2000::DEFAULT_IRQ
+		};
 		if let Some(m95) = load("public/vibedos-states/win95.vds.br") {
-			assert_eq!(m95.board.hw.ne2000.irq, 10);
+			assert_eq!(m95.board.hw.ne2000.irq, expected_irq(&m95));
 		}
 		if let Some(m98) = load("public/vibedos-states/win98.vds.br") {
-			assert_eq!(m98.board.hw.ne2000.irq, 11);
+			assert_eq!(m98.board.hw.ne2000.irq, expected_irq(&m98));
 		}
 	}
 
