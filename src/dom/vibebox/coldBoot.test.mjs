@@ -7,6 +7,9 @@ import { test } from 'node:test';
 
 registerHooks({
 	resolve(specifier, context, next) {
+		if (specifier === 'chrome-tabs' || specifier.startsWith('chrome-tabs/')) {
+			return { shortCircuit: true, url: 'data:text/javascript,export default class {};' };
+		}
 		if (specifier.startsWith('.')) {
 			const parentDir = context.parentURL ? dirname(fileURLToPath(context.parentURL)) : process.cwd();
 			if (specifier.endsWith('.js')) {
@@ -67,7 +70,7 @@ if (typeof globalThis.localStorage === 'undefined') {
 	};
 }
 
-const { shouldRestoreSavedState, shouldHoldSplashForBoot, selectBootDrive } = await import('./vibeDosBridge.ts');
+const { shouldRestoreSavedState, shouldHoldSplashForBoot, shouldFetchInitialHdaChunks, selectBootDrive } = await import('./vibeDosBridge.ts');
 const { rustEngineFallbackReason } = await import('./vibeRustEngine.ts');
 const { buildNewVmConfig, vbOsIconFile } = await import('./wizard.ts');
 const { createDefaultVms, vibeBoxStore } = await import('./model.ts');
@@ -315,4 +318,20 @@ test('createDefaultVms preserves cpuCount=1 on 1-vCPU presets', () => {
 		assert.ok(vm, `missing preset ${id}`);
 		assert.equal(vm.cpuCount, 1, `expected ${id}.cpuCount === 1, got ${vm.cpuCount}`);
 	}
+});
+
+test('shouldFetchInitialHdaChunks skips chunk 0 on resume with known size and keeps it on cold boot', () => {
+	assert.equal(shouldFetchInitialHdaChunks(true, 4294967296), false);
+	assert.equal(shouldFetchInitialHdaChunks(true, 1), false);
+	assert.equal(shouldFetchInitialHdaChunks(true, 0), true);
+	assert.equal(shouldFetchInitialHdaChunks(false, 4294967296), true);
+	assert.equal(shouldFetchInitialHdaChunks(false, 0), true);
+	// Without a prefetched boot sector, selectBootDrive still chooses hda on resume.
+	assert.equal(
+		selectBootDrive(['hda', 'fda', 'cdrom'], { fdaBytes: null, hdaBootSector: null, hasHda: true }),
+		0x80
+	);
+	const winnt4 = createDefaultVms().find((vm) => vm.id === 'vibedos-winnt4');
+	assert.ok(winnt4, 'missing preset vibedos-winnt4');
+	assert.equal(winnt4.storage.hda?.size, 4294967296);
 });

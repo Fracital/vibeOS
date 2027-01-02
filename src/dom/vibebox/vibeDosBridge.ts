@@ -309,6 +309,14 @@ export function shouldHoldSplashForBoot(
 	return true;
 }
 
+// On cold boot (or when the remote disk size is not yet known from metadata), fetch chunk 0
+// upfront to validate the MBR and discover totalSize. On saved-state resume with a known
+// disk size, skip the blocking fetch so resume never stalls downloading the first extent pack.
+export function shouldFetchInitialHdaChunks(willRestoreState: boolean, totalSize: number): boolean {
+	if (!willRestoreState) return true;
+	return totalSize <= 0;
+}
+
 export interface BootMediaCandidates {
 	fdaBytes?: Uint8Array | null;
 	hdaBootSector?: Uint8Array | null;
@@ -2266,43 +2274,51 @@ export class VibeDosSession implements VmSession {
 					if (!willRestoreState && hdaStream.isVext && /win2k/i.test(`${hdaStream.url} ${hdaStream.label}`)) {
 						hdaStream.prewarmVextPacks(WIN2K_EARLY_BOOT_PACK_IDS, abort.signal);
 					}
-					this.callbacks.onProgress?.(`Streaming ${hdaStream.label} (boot sector)...`, 0.2);
-					if (!willRestoreState && hdaStream.totalSize > hdaStream.chunkSize) {
-						// Known multi-chunk cold boot: fetch boot sector and early warm chunks in one parallel burst.
-						const indices = [0, 1, 2, 3, 4].filter((idx) => idx < hdaStream.totalChunks);
-						const results = await Promise.allSettled(
-							indices.map((idx) =>
-								hdaStream.fetchChunk(idx, abort.signal).then((data) => ({ index: idx, data }))
-							)
-						);
-						const chunk0Result = results[0];
-						if (chunk0Result.status !== 'fulfilled') {
-							throw chunk0Result.reason;
-						}
-						for (const res of results) {
-							if (res.status === 'fulfilled') {
-								hdaInitialChunks.push(res.value);
-							}
-						}
-					} else {
-						const chunk0 = await hdaStream.fetchChunk(0, abort.signal);
-						hdaInitialChunks.push({ index: 0, data: chunk0 });
-						if (!willRestoreState) {
-							if (sequence === this.generation && !this.destroyed) {
-								this.callbacks.onProgress?.(`Warming ${hdaStream.label} cache...`, 0.55);
-							}
-							const warmIndices = [1, 2, 3, 4].filter((idx) => idx < hdaStream.totalChunks);
-							const warmResults = await Promise.allSettled(
-								warmIndices.map((idx) =>
+					const fetchInitialHdaChunks = shouldFetchInitialHdaChunks(
+						willRestoreState,
+						hdaStream.totalSize
+					);
+					if (fetchInitialHdaChunks) {
+						this.callbacks.onProgress?.(`Streaming ${hdaStream.label} (boot sector)...`, 0.2);
+						if (!willRestoreState && hdaStream.totalSize > hdaStream.chunkSize) {
+							// Known multi-chunk cold boot: fetch boot sector and early warm chunks in one parallel burst.
+							const indices = [0, 1, 2, 3, 4].filter((idx) => idx < hdaStream.totalChunks);
+							const results = await Promise.allSettled(
+								indices.map((idx) =>
 									hdaStream.fetchChunk(idx, abort.signal).then((data) => ({ index: idx, data }))
 								)
 							);
-							for (const res of warmResults) {
+							const chunk0Result = results[0];
+							if (chunk0Result.status !== 'fulfilled') {
+								throw chunk0Result.reason;
+							}
+							for (const res of results) {
 								if (res.status === 'fulfilled') {
 									hdaInitialChunks.push(res.value);
 								}
 							}
+						} else {
+							const chunk0 = await hdaStream.fetchChunk(0, abort.signal);
+							hdaInitialChunks.push({ index: 0, data: chunk0 });
+							if (!willRestoreState) {
+								if (sequence === this.generation && !this.destroyed) {
+									this.callbacks.onProgress?.(`Warming ${hdaStream.label} cache...`, 0.55);
+								}
+								const warmIndices = [1, 2, 3, 4].filter((idx) => idx < hdaStream.totalChunks);
+								const warmResults = await Promise.allSettled(
+									warmIndices.map((idx) =>
+										hdaStream.fetchChunk(idx, abort.signal).then((data) => ({ index: idx, data }))
+									)
+								);
+								for (const res of warmResults) {
+									if (res.status === 'fulfilled') {
+										hdaInitialChunks.push(res.value);
+									}
+								}
+							}
 						}
+					} else {
+						this.callbacks.onProgress?.(`Preparing ${hdaStream.label} (resume)...`, 0.2);
 					}
 					trace.packUrls = hdaStream.extentDevice?.packUrls ?? [];
 					if (sequence === this.generation && !this.destroyed) {
@@ -2352,17 +2368,21 @@ export class VibeDosSession implements VmSession {
 					: bootDrive === 0xe0
 						? hdbBytes
 						: hdaBootSector;
-			if (!bootBytes) {
-				throw new Error('Selected boot disk is missing.');
-			}
-			if (bootDrive === 0xe0) {
-				if (!isBootableCdromImage(bootBytes)) {
-					throw new Error(
-						'CD-ROM image does not contain a valid El Torito boot record or 0x55AA boot sector.'
-					);
+			const deferHdaBootValidation =
+				willRestoreState && bootDrive === 0x80 && Boolean(hdaStream) && !hdaBootSector;
+			if (!deferHdaBootValidation) {
+				if (!bootBytes) {
+					throw new Error('Selected boot disk is missing.');
 				}
-			} else if (!hasValidMbrSignature(bootBytes)) {
-				throw new Error('Disk image does not contain a valid 0x55AA boot sector.');
+				if (bootDrive === 0xe0) {
+					if (!isBootableCdromImage(bootBytes)) {
+						throw new Error(
+							'CD-ROM image does not contain a valid El Torito boot record or 0x55AA boot sector.'
+						);
+					}
+				} else if (!hasValidMbrSignature(bootBytes)) {
+					throw new Error('Disk image does not contain a valid 0x55AA boot sector.');
+				}
 			}
 
 			trace.mark('disks-ready');
@@ -2442,8 +2462,10 @@ export class VibeDosSession implements VmSession {
 					partfileFormat: hdaStream.partfileFormat,
 					initialChunks: initialCopies,
 				};
-				this.diskReads++;
-				this.callbacks.onDiskActivity?.('hd', 'read');
+				if (initialCopies.length > 0) {
+					this.diskReads++;
+					this.callbacks.onDiskActivity?.('hd', 'read');
+				}
 			}
 
 			const memoryMb = Math.max(
@@ -2500,6 +2522,22 @@ export class VibeDosSession implements VmSession {
 				} catch {
 					// Fall back silently to cold boot if snapshot fetch fails.
 				}
+			}
+
+			if (!stateBytes && deferHdaBootValidation && hdaStream) {
+				// Snapshot was missing or invalid; fetch chunk 0 and validate MBR before cold booting.
+				const chunk0 = await hdaStream.fetchChunk(0, abort.signal);
+				if (!hasValidMbrSignature(chunk0)) {
+					throw new Error('Disk image does not contain a valid 0x55AA boot sector.');
+				}
+				if (hdaRemote) {
+					const copy = new Uint8Array(chunk0.byteLength);
+					copy.set(chunk0);
+					transfer.push(copy.buffer);
+					hdaRemote.initialChunks = [{ index: 0, data: copy }];
+				}
+				this.diskReads++;
+				this.callbacks.onDiskActivity?.('hd', 'read');
 			}
 
 			let vmAotBytes: ArrayBuffer | null = null;

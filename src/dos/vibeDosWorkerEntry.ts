@@ -1685,40 +1685,51 @@ export class VibeDosDedicatedWorker {
 				return;
 			}
 
-			if (msg.bootDrive === 0x80 && !(msg.stateBytes && msg.stateBytes.byteLength >= 4)) {
-				try {
-					machine.applyColdBootDiskPatches();
-				} catch {
-					// a disk that does not parse boots unpatched
+			const hasStateBytes = Boolean(msg.stateBytes && msg.stateBytes.byteLength >= 4);
+			// Streamed HDD resume restores full machine state without reading MBR/chunk 0 upfront.
+			const skipPreRestoreBootDisk =
+				hasStateBytes && msg.bootDrive === 0x80 && Boolean(this.remoteHdaDevice);
+			const coldBootFromDisk = (allowColdPatch: boolean): boolean => {
+				if (msg.bootDrive === 0x80 && allowColdPatch) {
+					try {
+						machine.applyColdBootDiskPatches();
+					} catch {
+						// a disk that does not parse boots unpatched
+					}
 				}
-			}
-			const ok = machine.bootDiskImage(bootSource, msg.bootDrive);
-			if (!ok) {
-				this.post({
-					type: 'error',
-					message:
-						msg.bootDrive === 0xE0
-							? 'CD-ROM image does not contain a valid El Torito boot record or 0x55AA boot sector.'
-							: 'Disk image does not contain a valid 0x55AA boot sector.',
-				});
+				const ok = machine.bootDiskImage(bootSource, msg.bootDrive);
+				if (!ok) {
+					this.post({
+						type: 'error',
+						message:
+							msg.bootDrive === 0xE0
+								? 'CD-ROM image does not contain a valid El Torito boot record or 0x55AA boot sector.'
+								: 'Disk image does not contain a valid 0x55AA boot sector.',
+					});
+					return false;
+				}
+				if (allowColdPatch && msg.ntDirectBoot !== false && msg.bootDrive === 0x80) {
+					// runs after bootDiskImage set up the BIOS boot and before a snapshot restore or the
+					// AOT compile; a disk the loader cannot take keeps that BIOS boot (DOS and 9x disks
+					// return at the boot sector check without reading anything else)
+					const direct = ntDirectBootFromDisk(machine);
+					if (direct.ok) console.info(`vibeDOS: NT ${direct.ntVersion} kernel started by the TypeScript loader in ${direct.ms.toFixed(0)} ms`);
+					else if (machine.bootProbe?.loader === 'ntldr' || machine.bootProbe?.loader === 'bootmgr') console.warn(`vibeDOS: NT loader not used, booting through the BIOS: ${direct.reason}`);
+				}
+				return true;
+			};
+
+			if (!skipPreRestoreBootDisk && !coldBootFromDisk(!hasStateBytes)) {
 				return;
-			}
-			if (msg.ntDirectBoot !== false && msg.bootDrive === 0x80 && !(msg.stateBytes && msg.stateBytes.byteLength >= 4)) {
-				// runs after bootDiskImage set up the BIOS boot and before a snapshot restore or the
-				// AOT compile; a disk the loader cannot take keeps that BIOS boot (DOS and 9x disks
-				// return at the boot sector check without reading anything else)
-				const direct = ntDirectBootFromDisk(machine);
-				if (direct.ok) console.info(`vibeDOS: NT ${direct.ntVersion} kernel started by the TypeScript loader in ${direct.ms.toFixed(0)} ms`);
-				else if (machine.bootProbe?.loader === 'ntldr' || machine.bootProbe?.loader === 'bootmgr') console.warn(`vibeDOS: NT loader not used, booting through the BIOS: ${direct.reason}`);
 			}
 
 			const bridge = new SharedControlBridge(ctrlBuf, videoBuf);
 			machine.setHostDomCursorActive(this.hostDomCursorActive);
 
 			let capturedInitialFrame: ReturnType<VibeDosMachine['renderFrame']> | null = null;
-			if (msg.stateBytes && msg.stateBytes.byteLength >= 4) {
+			if (hasStateBytes) {
 				try {
-					const rawBytes = snapshotRaw ?? decompressVdsSnapshotBytes(msg.stateBytes);
+					const rawBytes = snapshotRaw ?? decompressVdsSnapshotBytes(msg.stateBytes!);
 					const meta = snapshotMeta ?? inspectVdsSnapshotHeader(rawBytes);
 					const machineRamMb = Math.round(machine.memory.ram.byteLength / (1024 * 1024));
 					const compat = checkSnapshotCompatibility(meta, machineRamMb, cpuCount);
@@ -1740,6 +1751,9 @@ export class VibeDosDedicatedWorker {
 				} catch (err) {
 					console.warn('[vibedos] snapshot restore failed, falling back to cold boot:', err instanceof Error ? err.message : String(err));
 					// Fall back cleanly to the cold-booted machine if snapshot decode, validation, or restore fails.
+					if (skipPreRestoreBootDisk && !coldBootFromDisk(true)) {
+						return;
+					}
 					capturedInitialFrame = null;
 					machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 256, maxTimeMs: 24 });
 				}

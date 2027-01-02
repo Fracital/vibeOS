@@ -291,3 +291,25 @@ test('the shipped working sets catalog parses and every manifest list has a size
 		assert.ok(plan.every((p) => p.url.startsWith('https://')), key);
 	}
 });
+
+test('vibedos-winnt4 resume working set contains only live winnt4-tse-base boot packs', async () => {
+	const { readFileSync } = await import('node:fs');
+	const doc = JSON.parse(readFileSync(new URL('../../../public/catalogs/vm-working-sets.json', import.meta.url), 'utf8'));
+	const entry = doc.sets['vibedos-winnt4'];
+	assert.ok(entry);
+	assert.equal(entry.manifest, undefined);
+	const plan = planWorkingSet(entry, 'resume', 192 * 1048576);
+	assert.deepEqual(
+		plan.map((p) => p.url.replace('https://pages.eli.gift/vibedos/catalogs/extents/', '')),
+		[
+			'winnt4-tse-base-000.vpack.br',
+			'winnt4-tse-base-016.vpack.br',
+			'winnt4-tse-base-029.vpack.br',
+			'winnt4-tse-base-026.vpack.br',
+			'winnt4-tse-base-027.vpack.br',
+			'winnt4-tse-base-008.vpack.br',
+			'winnt4-tse-base-009.vpack.br',
+		]
+	);
+	assert.ok(plan.every((p) => p.stage === 'boot'));
+});

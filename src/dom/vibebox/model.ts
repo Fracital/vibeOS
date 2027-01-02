@@ -821,7 +821,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 				source: 'remote',
 				label: 'winnt4.vext.br',
 				url: edgeExtentUrl('winnt4'),
-				size: 523837440,
+				size: 4294967296,
 				async: true,
 				fixedChunkSize: 262144,
 				useParts: false,
