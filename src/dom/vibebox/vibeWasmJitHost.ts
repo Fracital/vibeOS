@@ -102,6 +102,7 @@ const MODE_SSE_OK = 1 << 6;
 const MODE_PM16 = 1 << 7;
 const MODE_IOPL_OK = 1 << 8;
 const MODE_V86 = 1 << 9;
+const MODE_A20 = 1 << 10;
 const BATCH_FLAG_USES_SSE = 1 << 0;
 
 const HOT_THRESHOLD = 16;
@@ -295,11 +296,11 @@ export class VibeWasmJitHost {
 		return this.cachedU32;
 	}
 
-	// Collision-free context key covering mode bits (is32, paging, user/CPL3, PAE, priv/CPL0, sseOk),
-	// full 32-byte-aligned CR3 in PAE mode (bits 5..31), 4 KiB-aligned CR3 in non-PAE paging,
-	// and CS paragraph base in 16-bit real mode. cr3 is always included so every process
-	// context keeps its own page-table view. Include MODE_PRIV so Ring-1 (WinCE) never shares
-	// Ring-0 CLI/STI/IN/OUT blocks.
+	// Collision-free context key covering mode bits (is32, paging, user/CPL3, PAE, priv/CPL0, sseOk,
+	// pm16, ioplOk, v86, a20), full 32-byte-aligned CR3 in PAE mode (bits 5..31), 4 KiB-aligned CR3
+	// in non-PAE paging, and CS paragraph base in 16-bit real mode. cr3 is always included so every
+	// process context keeps its own page-table view. Include MODE_PRIV so Ring-1 (WinCE) never shares
+	// Ring-0 CLI/STI/IN/OUT blocks, and MODE_A20 so HMA and wrapped 20-bit blocks never alias.
 	private makeCtxKey(modeFlags: number, cr3: number, csBase: number, _eip = 0): CtxKey {
 		const is32 = (modeFlags & MODE_IS32) !== 0;
 		const paging = (modeFlags & MODE_PAGING) !== 0;
@@ -310,6 +311,7 @@ export class VibeWasmJitHost {
 		const pm16 = (modeFlags & MODE_PM16) !== 0;
 		const ioplOk = (modeFlags & MODE_IOPL_OK) !== 0;
 		const v86 = (modeFlags & MODE_V86) !== 0;
+		const a20 = (modeFlags & MODE_A20) !== 0;
 		const flags =
 			(is32 ? 1 : 0) |
 			(paging ? 2 : 0) |
@@ -319,26 +321,27 @@ export class VibeWasmJitHost {
 			(sseOk ? 32 : 0) |
 			(pm16 ? 64 : 0) |
 			(ioplOk ? 128 : 0) |
-			(v86 ? 256 : 0);
+			(v86 ? 256 : 0) |
+			(a20 ? 512 : 0);
 		if (is32) {
 			if (paging) {
 				const base = pae ? (cr3 >>> 5) : (cr3 >>> 12);
-				return base * 512 + flags;
+				return base * 1024 + flags;
 			}
 			return flags;
 		}
 		if (v86 && paging) {
 			// Include CR3 so two NTVDM processes with the same real-mode csBase keep distinct caches.
 			const base = pae ? (cr3 >>> 5) : (cr3 >>> 12);
-			return (base * 65536 + (csBase >>> 4)) * 512 + flags;
+			return (base * 65536 + (csBase >>> 4)) * 1024 + flags;
 		}
 		if (pm16) {
 			if (paging) {
 				return `${cr3 >>> 0}:${csBase >>> 0}:${flags}`;
 			}
-			return (csBase >>> 0) * 512 + flags;
+			return (csBase >>> 0) * 1024 + flags;
 		}
-		return (csBase >>> 4) * 512 + flags;
+		return (csBase >>> 4) * 1024 + flags;
 	}
 
 	// Safe arithmetic removal of MODE_SSE_OK bit (32) without 32-bit bitwise truncation on high CR3s.

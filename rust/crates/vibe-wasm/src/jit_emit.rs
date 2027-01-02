@@ -1903,6 +1903,59 @@ impl Emitter {
 		self.w.lset(L_ADDR);
 	}
 
+	fn emit_unpaged_tlb_w_guard(&mut self, use_next_page: bool, bail_eip: u32, extra_depth: u32) {
+		if use_next_page {
+			// L_VPN still holds L_ADDR >> 12 from the page N guard; bounds checks prevent overflow.
+			self.w.lget(L_VPN);
+			self.w.u32c(1);
+			self.w.u8(op::I32_ADD);
+		} else {
+			self.w.lget(L_ADDR);
+			self.w.u32c(12);
+			self.w.u8(op::I32_SHR_U);
+		}
+		self.w.ltee(L_VPN);
+		self.w.u32c(TLB_MASK);
+		self.w.u8(op::I32_AND);
+		self.w.u32c(3);
+		self.w.u8(op::I32_SHL);
+		self.w.lset(L_SLOT);
+		self.w.lget(L_TLB_WT);
+		self.w.lget(L_SLOT);
+		self.w.u8(op::I32_ADD);
+		self.w.load32(0);
+		self.w.lget(L_VPN);
+		self.w.u8(op::I32_NE);
+		self.w.u8(op::IF);
+		self.w.u8(op::VOID);
+		if use_next_page {
+			self.w.lget(L_VPN);
+			self.w.u32c(12);
+			self.w.u8(op::I32_SHL);
+		} else {
+			self.w.lget(L_ADDR);
+		}
+		self.w.u32c(1);
+		self.w.call(IMP_TLB_MISS);
+		self.w.u8(op::I32_EQZ);
+		self.w.u8(op::IF);
+		self.w.u8(op::VOID);
+		// Only return EXIT_SMC when fill_tlb actually flagged a protected code page;
+		// non-RAM/MMIO/unmapped or failed page_ptr_mut returns 0 without setting EXIT_SMC.
+		self.w.lget(L_STATE);
+		self.w.load32(ST_EXIT_REASON);
+		self.w.u32c(EXIT_SMC);
+		self.w.u8(op::I32_EQ);
+		self.w.u8(op::IF);
+		self.w.u8(op::VOID);
+		self.emit_exit(bail_eip, EXIT_SMC, extra_depth + 3);
+		self.w.u8(op::ELSE);
+		self.emit_exit(bail_eip, EXIT_TLB_MISS_W, extra_depth + 3);
+		self.w.u8(op::END);
+		self.w.u8(op::END);
+		self.w.u8(op::END);
+	}
+
 	/// Resolves `addr_local` (linear address) into `L_PHYS` (linear memory pointer into host heap)
 	/// for a read/write of `width` bytes (1, 2, or 4). Bails cleanly at `bail_eip` on cross-page,
 	/// fault, MMIO, or SMC write.
@@ -2048,43 +2101,20 @@ impl Emitter {
 			}
 			// For writes in unpaged mode, guard SMC via tlb_w_tag check
 			if is_write {
-				self.w.lget(L_ADDR);
-				self.w.u32c(12);
-				self.w.u8(op::I32_SHR_U);
-				self.w.ltee(L_VPN);
-				self.w.u32c(TLB_MASK);
-				self.w.u8(op::I32_AND);
-				self.w.u32c(3);
-				self.w.u8(op::I32_SHL);
-				self.w.lset(L_SLOT);
-				self.w.lget(L_TLB_WT);
-				self.w.lget(L_SLOT);
-				self.w.u8(op::I32_ADD);
-				self.w.load32(0);
-				self.w.lget(L_VPN);
-				self.w.u8(op::I32_NE);
-				self.w.u8(op::IF);
-				self.w.u8(op::VOID);
-				self.w.lget(L_ADDR);
-				self.w.u32c(1);
-				self.w.call(IMP_TLB_MISS);
-				self.w.u8(op::I32_EQZ);
-				self.w.u8(op::IF);
-				self.w.u8(op::VOID);
-				// Only return EXIT_SMC when fill_tlb actually flagged a protected code page;
-				// non-RAM/MMIO/unmapped or failed page_ptr_mut returns 0 without setting EXIT_SMC.
-				self.w.lget(L_STATE);
-				self.w.load32(ST_EXIT_REASON);
-				self.w.u32c(EXIT_SMC);
-				self.w.u8(op::I32_EQ);
-				self.w.u8(op::IF);
-				self.w.u8(op::VOID);
-				self.emit_exit(bail_eip, EXIT_SMC, extra_depth + 3);
-				self.w.u8(op::ELSE);
-				self.emit_exit(bail_eip, EXIT_TLB_MISS_W, extra_depth + 3);
-				self.w.u8(op::END);
-				self.w.u8(op::END);
-				self.w.u8(op::END);
+				self.emit_unpaged_tlb_w_guard(false, bail_eip, extra_depth);
+				if width > 1 {
+					// Writes straddling a 4 KiB page boundary also touch page N+1;
+					// check its tlb_w_tag so SMC writes cannot miss code_pages on page N+1.
+					self.w.lget(L_ADDR);
+					self.w.u32c(0xFFF);
+					self.w.u8(op::I32_AND);
+					self.w.u32c(4096 - width);
+					self.w.u8(op::I32_GT_U);
+					self.w.u8(op::IF);
+					self.w.u8(op::VOID);
+					self.emit_unpaged_tlb_w_guard(true, bail_eip, extra_depth + 1);
+					self.w.u8(op::END);
+				}
 			}
 			self.w.lget(L_RAM);
 			self.w.lget(L_ADDR);
@@ -8600,5 +8630,84 @@ mod tests {
 			&ram, 0, &[0x1020], &[], false, false, true, false, true, 0, u32::MAX, false, true, false, true, 0x100, false, &empty, false,
 		).expect("pm32 fs/gs pop batch");
 		assert_eq!(count_subslice(&pm32_fs_gs.wasm, &null_shortcut.bytes), 2);
+	}
+
+	#[test]
+	fn unpaged_straddling_write_checks_next_page_smc() {
+		let mut ram = Ram::zeroed(0x20_0000);
+		let empty = HashSet::new();
+		// Real-mode writes to [si]: 1-byte, 2-byte, and 4-byte.
+		ram.write_phys(0x1000, &[0x88, 0x04, 0xC3]); // mov [si], al; ret
+		ram.write_phys(0x1010, &[0x89, 0x04, 0xC3]); // mov [si], ax; ret
+		ram.write_phys(0x1020, &[0x66, 0x89, 0x04, 0xC3]); // mov [si], eax; ret
+		// 32-bit unpaged write: mov [esi], eax; ret
+		ram.write_phys(0x1030, &[0x89, 0x06, 0xC3]);
+
+		let mut tlb_miss_call = WasmBuf::new();
+		tlb_miss_call.u32c(1);
+		tlb_miss_call.call(IMP_TLB_MISS);
+
+		let mut next_page_miss_arg = WasmBuf::new();
+		next_page_miss_arg.lget(L_VPN);
+		next_page_miss_arg.u32c(12);
+		next_page_miss_arg.u8(op::I32_SHL);
+		next_page_miss_arg.u32c(1);
+		next_page_miss_arg.call(IMP_TLB_MISS);
+
+		let mut next_vpn_inc = WasmBuf::new();
+		next_vpn_inc.lget(L_VPN);
+		next_vpn_inc.u32c(1);
+		next_vpn_inc.u8(op::I32_ADD);
+		next_vpn_inc.ltee(L_VPN);
+
+		let boundary_check = |width: u32| {
+			let mut b = WasmBuf::new();
+			b.lget(L_ADDR);
+			b.u32c(0xFFF);
+			b.u8(op::I32_AND);
+			b.u32c(4096 - width);
+			b.u8(op::I32_GT_U);
+			b.bytes
+		};
+
+		let rm_w1 = compile_batch_dedup_excluding_nobfs_pm16_a20(
+			&ram, 0, &[0x1000], &[], false, false, false, false, false, 0, u32::MAX, false, true, false, true, 0x100, false, &empty, false,
+		).expect("rm w1 batch");
+		assert_eq!(count_subslice(&rm_w1.wasm, &tlb_miss_call.bytes), 1);
+		assert_eq!(count_subslice(&rm_w1.wasm, &next_page_miss_arg.bytes), 0);
+
+		for a20 in [false, true] {
+			let rm_w2 = compile_batch_dedup_excluding_nobfs_pm16_a20(
+				&ram, 0, &[0x1010], &[], false, false, false, false, a20, 0, u32::MAX, false, true, false, true, 0x100, false, &empty, false,
+			).expect("rm w2 batch");
+			assert_eq!(count_subslice(&rm_w2.wasm, &boundary_check(2)), 1);
+			assert_eq!(count_subslice(&rm_w2.wasm, &next_vpn_inc.bytes), 1);
+			assert_eq!(count_subslice(&rm_w2.wasm, &next_page_miss_arg.bytes), 1);
+			assert_eq!(count_subslice(&rm_w2.wasm, &tlb_miss_call.bytes), 2);
+
+			let rm_w4 = compile_batch_dedup_excluding_nobfs_pm16_a20(
+				&ram, 0, &[0x1020], &[], false, false, false, false, a20, 0, u32::MAX, false, true, false, true, 0x100, false, &empty, false,
+			).expect("rm w4 batch");
+			assert_eq!(count_subslice(&rm_w4.wasm, &boundary_check(4)), 1);
+			assert_eq!(count_subslice(&rm_w4.wasm, &next_vpn_inc.bytes), 1);
+			assert_eq!(count_subslice(&rm_w4.wasm, &next_page_miss_arg.bytes), 1);
+			assert_eq!(count_subslice(&rm_w4.wasm, &tlb_miss_call.bytes), 2);
+		}
+
+		let pm32_w4 = compile_batch_dedup_excluding_nobfs_pm16_a20(
+			&ram, 0, &[0x1030], &[], false, false, true, false, true, 0, u32::MAX, false, true, false, true, 0x100, false, &empty, false,
+		).expect("pm32 w4 batch");
+		assert_eq!(count_subslice(&pm32_w4.wasm, &boundary_check(4)), 1);
+		assert_eq!(count_subslice(&pm32_w4.wasm, &next_vpn_inc.bytes), 1);
+		assert_eq!(count_subslice(&pm32_w4.wasm, &next_page_miss_arg.bytes), 1);
+		assert_eq!(count_subslice(&pm32_w4.wasm, &tlb_miss_call.bytes), 2);
+
+		// Confirm host fill_tlb_pge allows page N (0x2000) and flags EXIT_SMC on protected page N+1 (0x3000).
+		let mut ctx = JitContext::default();
+		ctx.code_pages.insert(0x3000);
+		assert_eq!(ctx.fill_tlb_pge(&mut ram, 0, 0x2FFE, false, false, true, false, None, false), 1);
+		assert_eq!(ctx.fill_tlb_pge(&mut ram, 0, 0x3000, false, false, true, false, None, false), 0);
+		assert_eq!(ctx.state.exit_reason, EXIT_SMC);
+		assert_eq!(ctx.state.miss_va, 0x3000);
 	}
 }
