@@ -41,7 +41,8 @@ use crate::guest_windows::Root;
 use crate::hpet::{Hpet, HPET_BASE, HPET_SIZE};
 use crate::hyperv::{
 	DEFAULT_HV_TSC_FREQ_HZ, HV_PAGE_SIZE, HV_X64_MSR_APIC_ASSIST_PAGE, HV_X64_MSR_REFERENCE_TSC,
-	HV_X64_MSR_TIME_REF_COUNT, HvApicAssistPage, HvApicOp, HvRefTscPage, HyperV,
+	HV_X64_MSR_TIME_REF_COUNT, HvApicAssistPage, HvApicOp, HvRefTscPage, HyperV, jbig,
+	parse_u64_flex,
 };
 use crate::ide::{DriveOptions, IdeController};
 use crate::memory::Chipset;
@@ -3679,12 +3680,51 @@ impl Machine {
 		if let Some(obj) = bios_json.as_object_mut() {
 			obj.insert("extraDiskDirtySectors".into(), Value::Array(extra_dirty));
 		}
+		// Keep machine, hyperv, and hvRefTscPage TSC metadata in sync on save so a
+		// single-field update (e.g. KVM tsc_khz or manual override) never writes a
+		// skewed snapshot that dilates guest monotonic clocks on restore.
+		let tsc_freq_hz = if self.tsc_freq_hz > 0 {
+			self.tsc_freq_hz
+		} else if hw.hyperv.tsc_freq_hz > 0 {
+			hw.hyperv.tsc_freq_hz
+		} else if hw.hv_ref_tsc.tsc_freq_hz.is_finite() && hw.hv_ref_tsc.tsc_freq_hz > 0.0 {
+			hw.hv_ref_tsc.tsc_freq_hz.floor() as u64
+		} else {
+			DEFAULT_HV_TSC_FREQ_HZ
+		};
+		let mut hyperv_json = hw.hyperv.export();
+		if hw.hyperv.tsc_freq_hz != tsc_freq_hz {
+			#[cfg(not(target_arch = "wasm32"))]
+			eprintln!(
+				"[tsc-guard] save: hyperv.tscFreqHz ({}) != machine.tscFreqHz ({}); syncing snapshot metadata",
+				hw.hyperv.tsc_freq_hz, tsc_freq_hz
+			);
+			if let Some(obj) = hyperv_json.as_object_mut() {
+				obj.insert("tscFreqHz".into(), serde_json::json!(tsc_freq_hz));
+			}
+		}
+		let mut hv_ref_tsc_json = hw.hv_ref_tsc.export();
+		let target_ref_hz = (tsc_freq_hz as f64).floor().max(10_000_001.0);
+		let expected_scale = HvRefTscPage::compute_tsc_scale(target_ref_hz);
+		if hw.hv_ref_tsc.tsc_freq_hz != target_ref_hz
+			|| hw.hv_ref_tsc.tsc_scale.abs_diff(expected_scale) > 1
+		{
+			#[cfg(not(target_arch = "wasm32"))]
+			eprintln!(
+				"[tsc-guard] save: hvRefTscPage (tscFreqHz={}, tscScale={}) != machine.tscFreqHz ({}, expected tscScale={}); syncing snapshot metadata",
+				hw.hv_ref_tsc.tsc_freq_hz, hw.hv_ref_tsc.tsc_scale, target_ref_hz, expected_scale
+			);
+			if let Some(obj) = hv_ref_tsc_json.as_object_mut() {
+				obj.insert("tscFreqHz".into(), serde_json::json!(target_ref_hz));
+				obj.insert("tscScale".into(), jbig(expected_scale as i128));
+			}
+		}
 		let meta = serde_json::json!({
 			"version": 1,
 			"machine": {
 				"cpuCount": self.cpu.sys.cpu_count,
 				"guestTimeNs": hw.now_ns,
-				"tscFreqHz": self.tsc_freq_hz,
+				"tscFreqHz": tsc_freq_hz,
 			},
 			"cpu": export_cpu(&self.cpu),
 			"apCpus": self.ap_cpus.iter().map(export_cpu).collect::<Vec<_>>(),
@@ -3699,8 +3739,8 @@ impl Machine {
 			"ioApic": hw.ioapic.export(),
 			"hpet": hw.hpet.export(),
 			"acpiPm": hw.acpi_pm.export(),
-			"hyperv": hw.hyperv.export(),
-			"hvRefTscPage": hw.hv_ref_tsc.export(),
+			"hyperv": hyperv_json,
+			"hvRefTscPage": hv_ref_tsc_json,
 			"hvApicAssistPage": hw.lapic.assist.as_ref().map_or_else(|| HvApicAssistPage::default().export(), |a| a.export()),
 			"serialMouse": hw.serial_mouse.export(),
 			"inPortMouse": hw.inport_mouse.export(),
@@ -4000,26 +4040,63 @@ impl Machine {
 		if meta["hyperv"].is_object() {
 			hyperv.import_state(&meta["hyperv"]);
 		}
+		let explicit_machine_hz = parse_u64_flex(&meta["machine"]["tscFreqHz"]).filter(|&hz| hz > 0);
+		let explicit_hyperv_hz = parse_u64_flex(&meta["hyperv"]["tscFreqHz"]).filter(|&hz| hz > 0);
+		let explicit_ref_hz = parse_u64_flex(&meta["hvRefTscPage"]["tscFreqHz"]).filter(|&hz| hz > 0);
 		let bsp_cycles = effective_tsc(&cpu);
-		let tsc_freq_hz = {
-			let explicit = num(&meta["machine"], "tscFreqHz");
-			if explicit > 0 {
-				explicit
-			} else if (guest_time_ns > 0 && bsp_cycles > 0 && (bsp_cycles as u128) * 2 < (guest_time_ns as u128))
-				|| (guest_time_ns == 0 && !meta["hyperv"].is_object() && bsp_cycles >= 1_000_000)
-			{
-				// vibeDos-booted and 100 MHz-calibrated snapshots run TSC at 1 cycle / 10 ns.
-				100_000_000
-			} else {
-				DEFAULT_HV_TSC_FREQ_HZ
-			}
+		let tsc_freq_hz = if let Some(hz) = explicit_machine_hz {
+			hz
+		} else if let Some(hz) = explicit_hyperv_hz.filter(|&hz| hz != DEFAULT_HV_TSC_FREQ_HZ) {
+			hz
+		} else if let Some(hz) = explicit_ref_hz.filter(|&hz| hz != DEFAULT_HV_TSC_FREQ_HZ) {
+			hz
+		} else if (guest_time_ns > 0 && bsp_cycles > 0 && (bsp_cycles as u128) * 2 < (guest_time_ns as u128))
+			|| (guest_time_ns == 0 && !meta["hyperv"].is_object() && bsp_cycles >= 1_000_000)
+		{
+			// vibeDos-booted and 100 MHz-calibrated snapshots run TSC at 1 cycle / 10 ns.
+			100_000_000
+		} else {
+			DEFAULT_HV_TSC_FREQ_HZ
 		};
+		if hyperv.tsc_freq_hz != tsc_freq_hz {
+			#[cfg(not(target_arch = "wasm32"))]
+			if explicit_hyperv_hz.is_some()
+				|| meta["hyperv"]["tscFreqHz"].is_number()
+				|| meta["hyperv"]["tscFreqHz"].is_string()
+			{
+				eprintln!(
+					"[tsc-guard] restore: hyperv.tscFreqHz ({}) != machine.tscFreqHz ({}); syncing hyperv",
+					hyperv.tsc_freq_hz, tsc_freq_hz
+				);
+			}
+			hyperv.tsc_freq_hz = tsc_freq_hz;
+		}
 		let mut hv_ref_tsc = HvRefTscPage::new(tsc_freq_hz as f64, 0);
 		if meta["hvRefTscPage"].is_object() {
 			hv_ref_tsc.import_state(&meta["hvRefTscPage"]);
 		}
-		if !meta["hyperv"]["tscFreqHz"].is_number() {
-			hyperv.tsc_freq_hz = tsc_freq_hz;
+		let target_ref_hz = (tsc_freq_hz as f64).floor().max(10_000_001.0);
+		let expected_scale = HvRefTscPage::compute_tsc_scale(target_ref_hz);
+		let raw_ref_scale_mismatch = meta["hvRefTscPage"].is_object()
+			&& parse_u64_flex(&meta["hvRefTscPage"]["tscScale"])
+				.is_some_and(|s| s.abs_diff(expected_scale) > 1);
+		if hv_ref_tsc.tsc_freq_hz != target_ref_hz
+			|| hv_ref_tsc.tsc_scale.abs_diff(expected_scale) > 1
+			|| raw_ref_scale_mismatch
+		{
+			#[cfg(not(target_arch = "wasm32"))]
+			if meta["hvRefTscPage"].is_object() {
+				eprintln!(
+					"[tsc-guard] restore: hvRefTscPage (tscFreqHz={}, tscScale={}) != machine.tscFreqHz ({}, expected tscScale={}); syncing hvRefTscPage",
+					hv_ref_tsc.tsc_freq_hz, hv_ref_tsc.tsc_scale, target_ref_hz, expected_scale
+				);
+			}
+			if hv_ref_tsc.enabled {
+				hv_ref_tsc.recalibrate(target_ref_hz, None, Some(&mut ram));
+			} else {
+				hv_ref_tsc.tsc_freq_hz = target_ref_hz;
+				hv_ref_tsc.tsc_scale = expected_scale;
+			}
 		}
 		let mut serial_mouse = SerialMouse::default();
 		let serial_explicit = meta["serialMouse"].is_object() && meta["serialMouse"]["mouseAttached"].is_boolean();
@@ -7945,6 +8022,121 @@ mod tests {
 		let mut sec4 = [0u8; 512];
 		m2.board.hw.disks.get_mut(&0x00).unwrap().read_sectors(4, 1, &mut sec4);
 		assert_eq!(sec4, [0x5A; 512]);
+	}
+
+	#[test]
+	fn tsc_freq_save_restore_roundtrip_and_mismatch_guard() {
+		let mut floppy = vec![0u8; 1440 * 1024];
+		floppy[0] = 0xF4;
+		floppy[510] = 0x55;
+		floppy[511] = 0xAA;
+
+		for hz in [100_000_000u64, 3_459_000_000u64] {
+			let expected_scale = HvRefTscPage::compute_tsc_scale(hz as f64);
+			let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy.clone())), 0x00, false);
+			let mut m = Machine::boot_cold(
+				ColdBootConfig::default()
+					.with_ram_size(16 << 20)
+					.with_cpu_count(1)
+					.with_disk(0x00, fd0),
+			)
+			.expect("cold boot floppy");
+
+			// Clean roundtrip with all three fields set consistently.
+			m.tsc_freq_hz = hz;
+			m.board.hw.hyperv.tsc_freq_hz = hz;
+			m.board.hw.hv_ref_tsc.recalibrate(hz as f64, Some(-7), None);
+			m.board.hw.hv_ref_tsc.write_msr(0x4001, 0, Some(&mut m.board.hw.ram));
+			let vds_clean = m.save().expect("save clean snapshot");
+			let m_clean = Machine::restore(&vds_clean, MachineConfig::default()).expect("restore clean");
+			assert_eq!(m_clean.tsc_freq_hz, hz);
+			assert_eq!(m_clean.board.hw.hyperv.tsc_freq_hz, hz);
+			assert_eq!(m_clean.board.hw.hv_ref_tsc.tsc_freq_hz, hz as f64);
+			assert_eq!(m_clean.board.hw.hv_ref_tsc.tsc_scale, expected_scale);
+
+			// Save guard: desync hyperv and hvRefTscPage back to 3 GHz, save must write consistent metadata.
+			m.board.hw.hyperv.tsc_freq_hz = DEFAULT_HV_TSC_FREQ_HZ;
+			m.board.hw.hv_ref_tsc.recalibrate(DEFAULT_HV_TSC_FREQ_HZ as f64, Some(-7), None);
+			let vds_guarded = m.save().expect("save desynced snapshot");
+			let snap = snapshot::parse(&vds_guarded).expect("parse guarded snapshot");
+			assert_eq!(snap.meta["machine"]["tscFreqHz"].as_u64(), Some(hz));
+			assert_eq!(snap.meta["hyperv"]["tscFreqHz"].as_u64(), Some(hz));
+			assert_eq!(snap.meta["hvRefTscPage"]["tscFreqHz"].as_f64(), Some(hz as f64));
+			assert_eq!(parse_u64_flex(&snap.meta["hvRefTscPage"]["tscScale"]), Some(expected_scale));
+			let m_guarded = Machine::restore(&vds_guarded, MachineConfig::default()).expect("restore guarded");
+			assert_eq!(m_guarded.tsc_freq_hz, hz);
+			assert_eq!(m_guarded.board.hw.hyperv.tsc_freq_hz, hz);
+			assert_eq!(m_guarded.board.hw.hv_ref_tsc.tsc_freq_hz, hz as f64);
+			assert_eq!(m_guarded.board.hw.hv_ref_tsc.tsc_scale, expected_scale);
+
+			// Restore guard: snapshot has machine.tscFreqHz = hz while hyperv and hvRefTscPage are stale 3 GHz.
+			let stale_3g_scale = HvRefTscPage::compute_tsc_scale(DEFAULT_HV_TSC_FREQ_HZ as f64);
+			let mut meta = snap.meta.clone();
+			meta["hyperv"]["tscFreqHz"] = serde_json::json!(DEFAULT_HV_TSC_FREQ_HZ);
+			meta["hvRefTscPage"]["tscFreqHz"] = serde_json::json!(DEFAULT_HV_TSC_FREQ_HZ as f64);
+			meta["hvRefTscPage"]["tscScale"] = jbig(stale_3g_scale as i128);
+			let vds_stale = snapshot::serialize(&meta, &m.board.hw.ram, &m.board.hw.svga.vram, &m.board.hw.vga.planes)
+				.expect("serialize stale snapshot");
+			let m_fixed = Machine::restore(&vds_stale, MachineConfig::default()).expect("restore stale");
+			assert_eq!(m_fixed.tsc_freq_hz, hz);
+			assert_eq!(m_fixed.board.hw.hyperv.tsc_freq_hz, hz);
+			assert_eq!(m_fixed.board.hw.hv_ref_tsc.tsc_freq_hz, hz as f64);
+			assert_eq!(m_fixed.board.hw.hv_ref_tsc.tsc_scale, expected_scale);
+			let mut page_scale_bytes = [0u8; 8];
+			assert!(m_fixed.board.hw.ram.read_phys(0x4008, &mut page_scale_bytes));
+			assert_eq!(u64::from_le_bytes(page_scale_bytes), expected_scale);
+		}
+
+		// Restore fallback: missing machine.tscFreqHz with non-default hyperv.tscFreqHz = 3459 MHz.
+		let ram_size = 16usize << 20;
+		let ram = vec![0u8; ram_size];
+		let vram = vec![0u8; 0];
+		let planes = [vec![], vec![], vec![], vec![]];
+		let meta_3459 = serde_json::json!({
+			"version": 1,
+			"machine": { "cpuCount": 1, "guestTimeNs": 500_000_000_000u64 },
+			"cpu": { "mode": "64", "rip": 0x1000, "rflags": 0x202, "cycles": 1_500_000_000_000u64 },
+			"memory": { "ramSize": ram_size, "a20Enabled": true },
+			"hyperv": { "tscFreqHz": 3_459_000_000u64 },
+			"hvRefTscPage": {
+				"enabled": false,
+				"tscFreqHz": DEFAULT_HV_TSC_FREQ_HZ as f64,
+				"tscScale": jbig(HvRefTscPage::compute_tsc_scale(DEFAULT_HV_TSC_FREQ_HZ as f64) as i128),
+				"tscSequence": 1,
+				"tscOffset": 0,
+				"msr": [0, 0],
+			},
+		});
+		let vds_3459 = snapshot::serialize(&meta_3459, &ram, &vram, &planes).unwrap();
+		let m_3459 = Machine::restore(&vds_3459, MachineConfig::default()).unwrap();
+		assert_eq!(m_3459.tsc_freq_hz, 3_459_000_000);
+		assert_eq!(m_3459.board.hw.hyperv.tsc_freq_hz, 3_459_000_000);
+		assert_eq!(m_3459.board.hw.hv_ref_tsc.tsc_freq_hz, 3_459_000_000.0);
+		assert_eq!(m_3459.board.hw.hv_ref_tsc.tsc_scale, HvRefTscPage::compute_tsc_scale(3_459_000_000.0));
+
+		// Restore fallback: missing machine.tscFreqHz, default hyperv.tscFreqHz = 3 GHz,
+		// and low cycles/ns ratio (like legacy tiny11) infers 100 MHz and syncs all three fields.
+		let meta_100m = serde_json::json!({
+			"version": 1,
+			"machine": { "cpuCount": 1, "guestTimeNs": 445_000_000_000u64 },
+			"cpu": { "mode": "64", "rip": 0x1000, "rflags": 0x202, "cycles": 23_700_000_000u64 },
+			"memory": { "ramSize": ram_size, "a20Enabled": true },
+			"hyperv": { "tscFreqHz": DEFAULT_HV_TSC_FREQ_HZ },
+			"hvRefTscPage": {
+				"enabled": false,
+				"tscFreqHz": DEFAULT_HV_TSC_FREQ_HZ as f64,
+				"tscScale": jbig(HvRefTscPage::compute_tsc_scale(DEFAULT_HV_TSC_FREQ_HZ as f64) as i128),
+				"tscSequence": 1,
+				"tscOffset": 0,
+				"msr": [0, 0],
+			},
+		});
+		let vds_100m = snapshot::serialize(&meta_100m, &ram, &vram, &planes).unwrap();
+		let m_100m = Machine::restore(&vds_100m, MachineConfig::default()).unwrap();
+		assert_eq!(m_100m.tsc_freq_hz, 100_000_000);
+		assert_eq!(m_100m.board.hw.hyperv.tsc_freq_hz, 100_000_000);
+		assert_eq!(m_100m.board.hw.hv_ref_tsc.tsc_freq_hz, 100_000_000.0);
+		assert_eq!(m_100m.board.hw.hv_ref_tsc.tsc_scale, HvRefTscPage::compute_tsc_scale(100_000_000.0));
 	}
 
 	#[test]

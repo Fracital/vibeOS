@@ -278,7 +278,7 @@ impl HyperV {
 		self.icr_hi = v["icrHi"].as_u64().unwrap_or(0) as u32;
 		self.tpr = (v["tpr"].as_u64().unwrap_or(0) as u32) & 0xFF;
 		self.eoi_count = v["eoiCount"].as_u64().unwrap_or(0) as u32;
-		if let Some(hz) = v["tscFreqHz"].as_u64().filter(|&hz| hz > 0) {
+		if let Some(hz) = parse_u64_flex(&v["tscFreqHz"]).filter(|&hz| hz > 0) {
 			self.tsc_freq_hz = hz;
 		}
 		if let Some(hz) = v["apicFreqHz"].as_u64().filter(|&hz| hz > 0) {
@@ -460,13 +460,18 @@ impl HvRefTscPage {
 		self.enabled = v["enabled"].as_bool().unwrap_or((msr_lo & 1) != 0);
 		self.gpa = parse_u64_flex(&v["gpa"])
 			.unwrap_or_else(|| (((msr_hi as u64) << 32) | msr_lo as u64) & !0xFFF);
-		if let Some(hz) = v["tscFreqHz"].as_f64().filter(|&hz| hz.is_finite() && hz > 0.0) {
+		if let Some(hz) = v["tscFreqHz"]
+			.as_f64()
+			.filter(|&hz| hz.is_finite() && hz > 0.0)
+			.or_else(|| parse_u64_flex(&v["tscFreqHz"]).filter(|&hz| hz > 0).map(|hz| hz as f64))
+		{
 			self.tsc_freq_hz = hz.floor().max(10_000_001.0);
 		}
 		self.tsc_sequence = v["tscSequence"].as_u64().unwrap_or(1) as u32;
+		let expected_scale = Self::compute_tsc_scale(self.tsc_freq_hz);
 		self.tsc_scale = parse_u64_flex(&v["tscScale"])
-			.filter(|&s| s > 0)
-			.unwrap_or_else(|| Self::compute_tsc_scale(self.tsc_freq_hz));
+			.filter(|&s| s > 0 && s.abs_diff(expected_scale) <= 1)
+			.unwrap_or(expected_scale);
 		self.tsc_offset = parse_i64_flex(&v["tscOffset"]).unwrap_or(0);
 	}
 }
@@ -579,9 +584,12 @@ impl HvApicAssistPage {
 	}
 }
 
-fn parse_u64_flex(v: &Value) -> Option<u64> {
+pub(crate) fn parse_u64_flex(v: &Value) -> Option<u64> {
 	if let Some(n) = v.as_u64() {
 		return Some(n);
+	}
+	if let Some(f) = v.as_f64().filter(|f| f.is_finite() && *f >= 0.0) {
+		return Some(f.floor() as u64);
 	}
 	let s = v.as_str()?.trim();
 	if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
@@ -836,5 +844,31 @@ mod tests {
 		assert!(assist2.armed);
 		assert_eq!(assist2.armed_count, 1);
 		assert_eq!(assist2.read_msr(), (0x3001, 0));
+	}
+
+	#[test]
+	fn hyperv_and_ref_tsc_import_normalizes_float_and_mismatched_scale() {
+		let mut hv = HyperV::new(Some(4.0), Some(4.0), true, 0.0);
+		hv.import_state(&json!({ "tscFreqHz": 3_459_000_000.0 }));
+		assert_eq!(hv.tsc_freq_hz, 3_459_000_000);
+		hv.import_state(&json!({ "tscFreqHz": "100000000" }));
+		assert_eq!(hv.tsc_freq_hz, 100_000_000);
+		hv.import_state(&json!({ "tscFreqHz": 0 }));
+		assert_eq!(hv.tsc_freq_hz, 100_000_000);
+		hv.import_state(&json!({ "tscFreqHz": -50.0 }));
+		assert_eq!(hv.tsc_freq_hz, 100_000_000);
+
+		let stale_3g_scale = HvRefTscPage::compute_tsc_scale(DEFAULT_HV_TSC_FREQ_HZ as f64);
+		for hz in [100_000_000u64, 3_459_000_000u64] {
+			let mut rt = HvRefTscPage::new(DEFAULT_HV_TSC_FREQ_HZ as f64, 0);
+			rt.import_state(&json!({
+				"tscFreqHz": hz as f64,
+				"tscScale": stale_3g_scale.to_string(),
+				"tscSequence": 3,
+				"tscOffset": 0,
+			}));
+			assert_eq!(rt.tsc_freq_hz, hz as f64);
+			assert_eq!(rt.tsc_scale, HvRefTscPage::compute_tsc_scale(hz as f64));
+		}
 	}
 }
