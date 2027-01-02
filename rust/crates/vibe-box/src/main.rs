@@ -152,6 +152,7 @@ fn is_edge_vext_spec(spec: &str) -> bool {
 			| "winme"
 			| "winnt31"
 			| "winnt351"
+			| "winxp"
 			| "winxp-x64"
 			| "vista"
 			| "win2k"
@@ -2280,7 +2281,7 @@ mod aot_isolation_tests {
 		// Worktree checkout paths and vext query bumps map to the same preset cache key.
 		let mut winxp_wt = winxp.clone();
 		winxp_wt.snapshot = "/home/dev/wt/public/vibedos-states/winxp.vds.br".to_string();
-		winxp_wt.vext = Some("https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/winxp.vext.br?v=20990101".to_string());
+		winxp_wt.vext = Some("https://pages.eli.gift/vibedos/catalogs/extents/winxp.vext.br?v=20990101".to_string());
 		assert_eq!(d_xp, aot_dir_for_opts(&winxp_wt, Some(base.clone())).unwrap());
 
 		// Custom disk overrides isolate from stock preset cache.

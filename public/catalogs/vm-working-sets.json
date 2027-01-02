@@ -1104,7 +1104,7 @@
 			}
 		},
 		"vibedos-win2k": {
-			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/win2k.vext.br",
+			"extentMap": "https://pages.eli.gift/vibedos/catalogs/extents/win2k.vext.br?v=20270101",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 392,
@@ -1383,7 +1383,7 @@
 			}
 		},
 		"vibedos-win2k-smp": {
-			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/win2k-smp.vext.br",
+			"extentMap": "https://pages.eli.gift/vibedos/catalogs/extents/win2k-smp.vext.br?v=20270101",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 392,
@@ -1726,7 +1726,7 @@
 			}
 		},
 		"vibedos-win95": {
-			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/win95.vext.br",
+			"extentMap": "https://pages.eli.gift/vibedos/catalogs/extents/win95.vext.br?v=20270101",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 196,
@@ -2040,7 +2040,7 @@
 			}
 		},
 		"vibedos-winme": {
-			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/winme.vext.br",
+			"extentMap": "https://pages.eli.gift/vibedos/catalogs/extents/winme.vext.br?v=20270101",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 266,
@@ -2175,7 +2175,7 @@
 			}
 		},
 		"vibedos-winnt31": {
-			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/winnt31.vext.br",
+			"extentMap": "https://pages.eli.gift/vibedos/catalogs/extents/winnt31.vext.br?v=20270101",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 40,
@@ -2216,7 +2216,7 @@
 			}
 		},
 		"vibedos-winnt35": {
-			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/winnt351.vext.br",
+			"extentMap": "https://pages.eli.gift/vibedos/catalogs/extents/winnt351.vext.br?v=20270101",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 116,
@@ -2535,7 +2535,7 @@
 			}
 		},
 		"vibedos-winxp": {
-			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/winxp.vext.br",
+			"extentMap": "https://pages.eli.gift/vibedos/catalogs/extents/winxp.vext.br?v=20270101",
 			"resume": {
 				"recorded": "2026-12-11",
 				"windowMs": 60000,

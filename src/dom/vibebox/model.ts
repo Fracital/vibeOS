@@ -449,6 +449,7 @@ const PAGES_ELI_GIFT_EXTENTS: ReadonlySet<string> = new Set([
 	'winme',
 	'winnt31',
 	'winnt351',
+	'winxp',
 	'winxp-x64',
 	'vista',
 	'win2k',
@@ -2381,6 +2382,7 @@ export class VibeBoxStore {
 							norm.id === 'vibedos-tiny81' ||
 							norm.id === 'vibedos-tiny7' ||
 							norm.id === 'vibedos-tinyvista' ||
+							norm.id === 'vibedos-winxp' ||
 							norm.id === 'vibedos-winxp-x64' ||
 							norm.id === 'vibedos-win2k' ||
 							norm.id === 'vibedos-win2k-smp' ||
