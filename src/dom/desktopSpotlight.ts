@@ -1965,7 +1965,10 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 			const directLoader = await directMod.createDirectLoader({
 				transport: workerTransport,
 				wasm: assetUrl(`${STOMP_DIR}core.wasm`),
-				obfuscateDom: true,
+				// Keep DOM obfuscation off so Google rewarded interstitial_ad_frame.js (data-jc=24)
+				// resolves dismiss-button instead of setting interstitialAdFrame=null and triggering
+				// disableDismissListeners TypeError in countdown_handler.js (data-jc=94).
+				obfuscateDom: false,
 				useEdgeBundle: false,
 				apiName: '$v$s',
 				frameBridge: FRAME_BRIDGE,

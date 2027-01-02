@@ -540,6 +540,11 @@ test('mountDesktopSpotlight fills via ResizeObserver, disconnects observers imme
 
 		await new Promise((r) => setTimeout(r, 10));
 		assert.equal(mountedFrames.length, 1, 'slot 0 mounted');
+		assert.equal(
+			loaderCallbacks.obfuscateDom,
+			false,
+			'must disable Stomp DOM obfuscation so Google rewarded interstitial_ad_frame.js resolves dismiss-button'
+		);
 		const card = host.querySelector('.vo-spotlight');
 		assert.ok(card);
 		assert.equal(card.hidden, false);
