@@ -234,10 +234,14 @@ impl Win30DisplayResizer {
 			Some((seg, size))
 		};
 		let target_stride = w / 8;
+		let mut relocated = 0u32;
 		for idx1 in 1..=mod_disp.segs.len() {
 			if let Some((seg, sz)) = resolve_seg(idx1) {
-				relocate_win30_latch_scratch(hw, (seg as u64) << 4, sz);
+				relocated += relocate_win30_latch_scratch(hw, (seg as u64) << 4, sz);
 			}
+		}
+		if relocated > 0 {
+			clear_stale_win30_latch_dash(hw, w, h);
 		}
 		let mut d4_pinned = false;
 		if let Some((seg, sz)) = resolve_seg(4) {
@@ -1842,15 +1846,16 @@ fn clear_win30_seg_discardable(hw: &mut Hw, ne_base: u64, idx1: usize) {
 	}
 }
 
-fn relocate_win30_latch_scratch(hw: &mut Hw, seg_base: u64, seg_sz: u32) {
+fn relocate_win30_latch_scratch(hw: &mut Hw, seg_base: u64, seg_sz: u32) -> u32 {
 	let len = seg_sz.min(0x1_0000) as usize;
 	if len < 4 {
-		return;
+		return 0;
 	}
 	let mut buf = vec![0u8; len];
 	if !hw.ram.read_phys(seg_base, &mut buf) {
-		return;
+		return 0;
 	}
+	let mut count = 0u32;
 	let mut i = 0usize;
 	while i + 4 <= len {
 		let b = &buf[i..i + 4];
@@ -1880,11 +1885,48 @@ fn relocate_win30_latch_scratch(hw: &mut Hw, seg_base: u64, seg_sz: u32) {
 		if is_vram_scratch {
 			// Overwrite only the high byte (0xBF -> 0xFF) of the disp16 operand.
 			write_phys_u8(hw, seg_base + (i as u64) + 3, 0xFF);
+			count += 1;
 			i += 4;
 			continue;
 		}
 		i += 1;
 	}
+	count
+}
+
+/// Clears a baked single-byte VGA.DRV latch-scratch dash at 0xA000:0xBFFC when all four
+/// planes match above and below at `0xBFFC +/- stride` and at least one plane differs at `0xBFFC`.
+fn clear_stale_win30_latch_dash(hw: &mut Hw, w: u16, h: u16) -> bool {
+	let stride = (w / 8) as usize;
+	let visible = stride.saturating_mul(h as usize);
+	let off = 0xBFFCusize;
+	if stride == 0 || off < stride || off + stride >= visible {
+		return false;
+	}
+	let mut any_diff = false;
+	let mut fill = [0u8; 4];
+	for (p, plane) in hw.vga.planes.iter().enumerate() {
+		if off + stride >= plane.len() {
+			return false;
+		}
+		let above = plane[off - stride];
+		let below = plane[off + stride];
+		if above != below {
+			return false;
+		}
+		if plane[off] != above {
+			any_diff = true;
+		}
+		fill[p] = above;
+	}
+	if !any_diff {
+		return false;
+	}
+	for (p, plane) in hw.vga.planes.iter_mut().enumerate() {
+		plane[off] = fill[p];
+	}
+	hw.vga.dirty = true;
+	true
 }
 
 /// Relocates Win2.03 VGA.DRV latch-scratch and shadow-register accesses in segment 0xA000
@@ -2547,5 +2589,42 @@ mod tests {
 		resizer.batch.as_mut().unwrap().aborted = true;
 		assert_eq!(resizer.request(&m.cpu, &mut m.board.hw, 800, 600), None);
 		assert_eq!(resizer.pending_resize, None);
+	}
+
+	#[test]
+	fn relocate_and_clear_stale_latch_dash_preserves_border_bytes() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		let seg_base = 0x20000u64;
+		m.board.hw.write(seg_base, &[0x88, 0x26, 0xFC, 0xBF, 0x26, 0xA0, 0xF8, 0xBF]);
+		assert_eq!(relocate_win30_latch_scratch(&mut m.board.hw, seg_base, 16), 2);
+		assert_eq!(read_phys_u8(&m.board.hw.ram, seg_base + 3), Some(0xFF));
+		assert_eq!(read_phys_u8(&m.board.hw.ram, seg_base + 7), Some(0xFF));
+		assert_eq!(relocate_win30_latch_scratch(&mut m.board.hw, seg_base, 16), 0);
+
+		let stride = 118usize;
+		let off = 0xBFFCusize;
+		for plane in &mut m.board.hw.vga.planes {
+			plane[off - stride] = 0xFF;
+			plane[off + stride] = 0xFF;
+			plane[off - 2] = 0xF6;
+			plane[off - 1] = 0x6F;
+			plane[off] = 0x00;
+		}
+		assert!(clear_stale_win30_latch_dash(&mut m.board.hw, 944, 532));
+		for plane in &m.board.hw.vga.planes {
+			assert_eq!(plane[off], 0xFF);
+			assert_eq!(plane[off - 2], 0xF6);
+			assert_eq!(plane[off - 1], 0x6F);
+		}
+		assert!(!clear_stale_win30_latch_dash(&mut m.board.hw, 944, 532));
 	}
 }

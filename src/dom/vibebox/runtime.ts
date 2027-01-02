@@ -123,10 +123,12 @@ export function shouldPreferBrowserWasmJit(vm: Pick<VmConfig, 'osFamily' | 'pres
 	}
 	if (!BROWSER_WASM_JIT_WINDOWS_FAMILIES.has(vm.osFamily)) return false;
 	if (vm.presetKey && REAL_MODE_WINDOWS_PRESETS.has(vm.presetKey)) return false;
-	// Route Windows CE and NT 3.1 snapshots onto VibeRustSession (vibe-core-mt.wasm).
+	// Route Windows CE, NT 3.1, and TinyVista snapshots onto VibeRustSession (vibe-core-mt.wasm).
 	// NT 3.1 on VibeDosSession spawns Minesweeper as a stuck console window with a busy cursor.
+	// TinyVista (283 MB -> 600 MB VDS1) hangs on the boot splash in VibeDosSession.
 	if (vm.presetKey && /wince/i.test(vm.presetKey)) return false;
 	if (vm.presetKey === 'vibedos-winnt31') return false;
+	if (vm.presetKey === 'vibedos-tinyvista') return false;
 	return true;
 }
 

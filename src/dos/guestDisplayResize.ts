@@ -30,25 +30,30 @@ const DISP_CHANGE_FAILED = -1;
 const DISP_CHANGE_BADMODE = -2;
 const DISP_CHANGE_BADPARAM = -5;
 
-const WM_PAINT = 0x000F;
 const WM_DISPLAYCHANGE = 0x007E;
+const WM_THEMECHANGED = 0x031A;
+const LVM_ARRANGE = 0x1016;
 
-const GW_HWNDNEXT = 2;
 const GW_CHILD = 5;
+const HWND_TOPMOST = 0xFFFF_FFFF;
 
 const SMTO_ABORTIFHUNG = 0x0002;
 const SMTO_TIMEOUT_MS = 500;
 
 const SWP_NOZORDER = 0x0004;
+const SWP_NOREDRAW = 0x0008;
 const SWP_NOACTIVATE = 0x0010;
 const SWP_FRAMECHANGED = 0x0020;
 const SWP_SHOWWINDOW = 0x0040;
+const SWP_NOCOPYBITS = 0x0100;
+const SWP_NOSENDCHANGING = 0x0400;
 const SWP_ASYNCWINDOWPOS = 0x4000;
 
 const RDW_INVALIDATE = 0x0001;
 const RDW_ERASE = 0x0004;
 const RDW_ALLCHILDREN = 0x0080;
 const RDW_UPDATENOW = 0x0100;
+const RDW_ERASENOW = 0x0200;
 const RDW_FRAME = 0x0400;
 
 const IN_FLIGHT_TIMEOUT_INSTRS = 4_000_000_000;
@@ -165,6 +170,7 @@ interface EntryHook {
 
 interface User32ShellApi {
 	findWindowVa: number;
+	findWindowExVa: number;
 	getWindowVa: number;
 	getWindowRectVa: number;
 	setWindowPosVa: number;
@@ -204,30 +210,31 @@ const enum ShellStep {
 	PosDefView = 9,
 	GetListView = 10,
 	PosListView = 11,
-	FindTray = 12,
-	RectTray = 13,
-	SetWorkArea = 14,
-	NotifyTray = 15,
+	ArrangeListView = 12,
+	FindTray = 13,
+	RectTray = 14,
+	SetWorkArea = 15,
 	PosTray = 16,
-	FindWorkerW = 17,
-	CheckWorkerVisible = 18,
-	PosWorkerW = 19,
-	GetForeground = 20,
-	CheckFgZoomed = 21,
-	PosFg = 22,
-	RedrawAllDesktop = 23,
-	PaintProgman = 24,
-	PaintDefView = 25,
-	PaintListView = 26,
-	PaintTray = 27,
-	GetTrayFirstChild = 28,
-	PaintTrayChild = 29,
-	GetTrayFirstGrandchild = 30,
-	PaintTrayGrandchild = 31,
-	GetTrayNextGrandchild = 32,
-	GetTrayNextChild = 33,
-	PaintFg = 34,
-	Done = 35,
+	NotifyTray = 17,
+	FindWorkerW = 18,
+	CheckWorkerVisible = 19,
+	PosWorkerW = 20,
+	GetForeground = 21,
+	CheckFgZoomed = 22,
+	PosFg = 23,
+	RedrawAllDesktop = 24,
+	NotifyTrayTheme = 25,
+	FindTrayNotify = 26,
+	NotifyTrayNotifyTheme = 27,
+	RedrawTrayNotify = 28,
+	FindTrayClock = 29,
+	NotifyTrayClockTheme = 30,
+	RedrawTrayClock = 31,
+	FindReBar = 32,
+	NotifyReBarTheme = 33,
+	RedrawReBar = 34,
+	RedrawTray = 35,
+	Done = 36,
 }
 
 interface ShellRealignState {
@@ -238,14 +245,17 @@ interface ShellRealignState {
 	hwndDefView: number;
 	hwndListView: number;
 	hwndTray: number;
-	hwndTrayChild: number;
-	hwndTrayGrandchild: number;
-	trayChildrenPainted: number;
-	trayGrandchildrenPainted: number;
+	hwndTrayNotify: number;
+	hwndTrayClock: number;
+	hwndReBar: number;
 	hwndWorker: number;
 	hwndFg: number;
 	tbH: number;
 	step: ShellStep;
+}
+
+function isXpUser32(baseVa: number): boolean {
+	return baseVa === 0x7E41_0000 || baseVa === 0x77D4_0000;
 }
 
 interface SavedCall {
@@ -534,6 +544,7 @@ function isShellExportName(fname: string, isWin9x: boolean): boolean {
 	if (isWin9x) {
 		return (
 			fname === 'FindWindowA' ||
+			fname === 'FindWindowExA' ||
 			fname === 'SendMessageTimeoutA' ||
 			fname === 'SendNotifyMessageA' ||
 			fname === 'PostMessageA' ||
@@ -542,6 +553,7 @@ function isShellExportName(fname: string, isWin9x: boolean): boolean {
 	}
 	return (
 		fname === 'FindWindowW' ||
+		fname === 'FindWindowExW' ||
 		fname === 'SendMessageTimeoutW' ||
 		fname === 'SendNotifyMessageW' ||
 		fname === 'PostMessageW' ||
@@ -556,6 +568,12 @@ function recordShellExport(shell: User32ShellApi, fname: string, fnVa: number, i
 			break;
 		case 'FindWindowA':
 			if (isWin9x) shell.findWindowVa = fnVa;
+			break;
+		case 'FindWindowExW':
+			if (!isWin9x) shell.findWindowExVa = fnVa;
+			break;
+		case 'FindWindowExA':
+			if (isWin9x) shell.findWindowExVa = fnVa;
 			break;
 		case 'GetWindow':
 			shell.getWindowVa = fnVa;
@@ -844,6 +862,7 @@ function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number, isWin9x: b
 	const hooksWithPriority: Array<{ hook: EntryHook; priority: number }> = [];
 	const shell: User32ShellApi = {
 		findWindowVa: 0,
+		findWindowExVa: 0,
 		getWindowVa: 0,
 		getWindowRectVa: 0,
 		setWindowPosVa: 0,
@@ -1828,16 +1847,22 @@ export class GuestDisplayResizer {
 		const pg = cpuPaging(cpu);
 		const rectVa = (saved.callEsp + 0x20) >>> 0;
 		const strVa = (saved.callEsp + 0x30) >>> 0;
-		const notifyVa = shell.sendNotifyMsgVa !== 0 ? shell.sendNotifyMsgVa : shell.postMsgVa;
+		// Prefer PostMessageW/A: SendNotifyMessageW runs synchronously when called on the
+		// owning thread (Explorer.EXE), stalling shell realign. All callers pass integers only.
+		const notifyVa = shell.postMsgVa !== 0 ? shell.postMsgVa : shell.sendNotifyMsgVa;
+		// Always pass SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING | SWP_NOREDRAW to avoid
+		// cross-thread SetWindowPos or WM_WINDOWPOSCHANGING deadlocks inside Explorer.EXE.
 		const swpShell =
 			SWP_NOZORDER |
+			SWP_NOREDRAW |
 			SWP_NOACTIVATE |
-			SWP_FRAMECHANGED |
 			SWP_SHOWWINDOW |
-			(saved.isShell ? 0 : SWP_ASYNCWINDOWPOS);
-		const rdwShell = saved.isShell
-			? RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN
-			: RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN;
+			SWP_NOSENDCHANGING |
+			SWP_ASYNCWINDOWPOS;
+		// Omit RDW_UPDATENOW on whole-desktop invalidation so XP does not synchronously
+		// erase/stall across threads and leave black wallpaper with half-painted icons.
+		const rdwShell = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME;
+		const isXp = isXpUser32(user32Base);
 		const lparam = (((st.actualH & 0xFFFF) << 16) | (st.actualW & 0xFFFF)) >>> 0;
 
 		while (true) {
@@ -1899,6 +1924,14 @@ export class GuestDisplayResizer {
 						swpShell,
 					]);
 				case ShellStep.NotifyProgman:
+					if (notifyVa !== 0) {
+						return this.dispatchWin32Call(cpu, machine, saved, notifyVa, [
+							st.hwndProgman,
+							WM_DISPLAYCHANGE,
+							st.actualBpp,
+							lparam,
+						]);
+					}
 					if (shell.sendMsgTimeoutVa !== 0) {
 						return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
 							st.hwndProgman,
@@ -1910,16 +1943,8 @@ export class GuestDisplayResizer {
 							rectVa,
 						]);
 					}
-					if (notifyVa === 0) {
-						st.step = ShellStep.GetDefView;
-						continue;
-					}
-					return this.dispatchWin32Call(cpu, machine, saved, notifyVa, [
-						st.hwndProgman,
-						WM_DISPLAYCHANGE,
-						st.actualBpp,
-						lparam,
-					]);
+					st.step = ShellStep.GetDefView;
+					continue;
 				case ShellStep.GetDefView:
 					if (shell.getWindowVa === 0) {
 						st.step = ShellStep.FindWorkerW;
@@ -1946,20 +1971,51 @@ export class GuestDisplayResizer {
 						continue;
 					}
 					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [st.hwndDefView, GW_CHILD]);
-				case ShellStep.PosListView:
+				case ShellStep.PosListView: {
 					if (shell.setWindowPosVa === 0) {
-						st.step = ShellStep.FindWorkerW;
+						st.step = ShellStep.ArrangeListView;
 						continue;
 					}
+					const workH =
+						st.hwndTray !== 0
+							? Math.max(0, st.actualH - Math.max(24, Math.min(64, st.tbH)))
+							: st.actualH;
 					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
 						st.hwndListView,
 						0,
 						0,
 						0,
 						st.actualW,
-						st.actualH,
+						workH,
 						swpShell,
 					]);
+				}
+				case ShellStep.ArrangeListView:
+					if (st.hwndListView === 0) {
+						st.step = ShellStep.FindWorkerW;
+						continue;
+					}
+					if (notifyVa !== 0) {
+						return this.dispatchWin32Call(cpu, machine, saved, notifyVa, [
+							st.hwndListView,
+							LVM_ARRANGE,
+							0,
+							0,
+						]);
+					}
+					if (shell.sendMsgTimeoutVa !== 0) {
+						return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
+							st.hwndListView,
+							LVM_ARRANGE,
+							0,
+							0,
+							SMTO_ABORTIFHUNG,
+							SMTO_TIMEOUT_MS,
+							rectVa,
+						]);
+					}
+					st.step = ShellStep.FindWorkerW;
+					continue;
 				case ShellStep.FindTray:
 					if (shell.findWindowVa === 0) {
 						st.step = ShellStep.SetWorkArea;
@@ -1976,7 +2032,7 @@ export class GuestDisplayResizer {
 					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowRectVa, [st.hwndTray, rectVa]);
 				case ShellStep.SetWorkArea: {
 					if (shell.systemParamsInfoVa === 0) {
-						st.step = st.hwndTray !== 0 ? ShellStep.NotifyTray : ShellStep.FindProgman;
+						st.step = st.hwndTray !== 0 ? ShellStep.PosTray : ShellStep.FindProgman;
 						continue;
 					}
 					const workH =
@@ -1989,7 +2045,7 @@ export class GuestDisplayResizer {
 					wr32(rect, 8, st.actualW);
 					wr32(rect, 12, workH);
 					if (!writeGuestVirt(ram, pg, rectVa, rect)) {
-						st.step = st.hwndTray !== 0 ? ShellStep.NotifyTray : ShellStep.FindProgman;
+						st.step = st.hwndTray !== 0 ? ShellStep.PosTray : ShellStep.FindProgman;
 						continue;
 					}
 					return this.dispatchWin32Call(cpu, machine, saved, shell.systemParamsInfoVa, [
@@ -1999,7 +2055,38 @@ export class GuestDisplayResizer {
 						0,
 					]);
 				}
+				case ShellStep.PosTray: {
+					if (shell.setWindowPosVa === 0) {
+						st.step = ShellStep.FindProgman;
+						continue;
+					}
+					const tbH = Math.max(24, Math.min(64, st.tbH));
+					const tbY = Math.max(0, st.actualH - tbH);
+					// On XP, discard stale cached bits (SWP_NOCOPYBITS) and drop SWP_NOREDRAW so
+					// Shell_TrayWnd (x=99..103) and TrayNotifyWnd (x=W-95..W-1) repaint instead of
+					// preserving 0x000000 pixels left by ChangeDisplaySettingsW.
+					const swpTray = isXp
+						? SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOCOPYBITS | SWP_ASYNCWINDOWPOS
+						: SWP_NOACTIVATE | SWP_NOREDRAW | SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS;
+					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
+						st.hwndTray,
+						HWND_TOPMOST,
+						0,
+						tbY,
+						st.actualW,
+						tbH,
+						swpTray,
+					]);
+				}
 				case ShellStep.NotifyTray:
+					if (notifyVa !== 0) {
+						return this.dispatchWin32Call(cpu, machine, saved, notifyVa, [
+							st.hwndTray,
+							WM_DISPLAYCHANGE,
+							st.actualBpp,
+							lparam,
+						]);
+					}
 					if (shell.sendMsgTimeoutVa !== 0) {
 						return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
 							st.hwndTray,
@@ -2011,33 +2098,8 @@ export class GuestDisplayResizer {
 							rectVa,
 						]);
 					}
-					if (notifyVa === 0) {
-						st.step = ShellStep.PosTray;
-						continue;
-					}
-					return this.dispatchWin32Call(cpu, machine, saved, notifyVa, [
-						st.hwndTray,
-						WM_DISPLAYCHANGE,
-						st.actualBpp,
-						lparam,
-					]);
-				case ShellStep.PosTray: {
-					if (shell.setWindowPosVa === 0) {
-						st.step = ShellStep.FindProgman;
-						continue;
-					}
-					const tbH = Math.max(24, Math.min(64, st.tbH));
-					const tbY = Math.max(0, st.actualH - tbH);
-					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
-						st.hwndTray,
-						0,
-						0,
-						tbY,
-						st.actualW,
-						tbH,
-						swpShell,
-					]);
-				}
+					st.step = ShellStep.FindProgman;
+					continue;
 				case ShellStep.FindWorkerW:
 					if (shell.findWindowVa === 0) {
 						st.step = ShellStep.GetForeground;
@@ -2063,7 +2125,7 @@ export class GuestDisplayResizer {
 						0,
 						st.actualW,
 						st.actualH,
-						SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
+						SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS,
 					]);
 				case ShellStep.GetForeground:
 					if (shell.getForegroundVa === 0 || shell.isZoomedVa === 0 || shell.setWindowPosVa === 0) {
@@ -2082,128 +2144,161 @@ export class GuestDisplayResizer {
 						0,
 						st.actualW,
 						workH,
-						SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+						SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS,
 					]);
 				}
 				case ShellStep.RedrawAllDesktop:
 					if (shell.redrawWindowVa === 0) {
-						st.step = ShellStep.PaintProgman;
+						st.step = ShellStep.NotifyTrayTheme;
 						continue;
 					}
 					return this.dispatchWin32Call(cpu, machine, saved, shell.redrawWindowVa, [
 						0,
 						0,
 						0,
-						rdwShell | RDW_FRAME,
+						rdwShell,
 					]);
-				case ShellStep.PaintProgman:
-					if (shell.sendMsgTimeoutVa === 0 || st.hwndProgman === 0) {
-						st.step = ShellStep.PaintDefView;
+				case ShellStep.NotifyTrayTheme:
+					// XP Shell_TrayWnd (x=99..103) and TrayNotifyWnd (x=W-95..W-1) turn pure black
+					// after ChangeDisplaySettingsW while Start and ReBarWindow32 repaint cleanly.
+					// Post non-blocking WM_THEMECHANGED so uxtheme recreates Luna taskbar surfaces.
+					if (!isXp || st.hwndTray === 0 || shell.postMsgVa === 0) {
+						st.step = isXp && st.hwndTray !== 0 ? ShellStep.FindTrayNotify : ShellStep.RedrawTray;
 						continue;
 					}
-					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
-						st.hwndProgman,
-						WM_PAINT,
-						0,
-						0,
-						SMTO_ABORTIFHUNG,
-						SMTO_TIMEOUT_MS,
-						rectVa,
-					]);
-				case ShellStep.PaintDefView:
-					if (shell.sendMsgTimeoutVa === 0 || st.hwndDefView === 0) {
-						st.step = ShellStep.PaintListView;
-						continue;
-					}
-					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
-						st.hwndDefView,
-						WM_PAINT,
-						0,
-						0,
-						SMTO_ABORTIFHUNG,
-						SMTO_TIMEOUT_MS,
-						rectVa,
-					]);
-				case ShellStep.PaintListView:
-					if (shell.sendMsgTimeoutVa === 0 || st.hwndListView === 0) {
-						st.step = ShellStep.PaintTray;
-						continue;
-					}
-					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
-						st.hwndListView,
-						WM_PAINT,
-						0,
-						0,
-						SMTO_ABORTIFHUNG,
-						SMTO_TIMEOUT_MS,
-						rectVa,
-					]);
-				case ShellStep.PaintTray:
-					if (shell.sendMsgTimeoutVa === 0 || st.hwndTray === 0) {
-						st.step = ShellStep.GetTrayFirstChild;
-						continue;
-					}
-					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
+					return this.dispatchWin32Call(cpu, machine, saved, shell.postMsgVa, [
 						st.hwndTray,
-						WM_PAINT,
+						WM_THEMECHANGED,
 						0,
 						0,
-						SMTO_ABORTIFHUNG,
-						SMTO_TIMEOUT_MS,
-						rectVa,
 					]);
-				case ShellStep.GetTrayFirstChild:
-					if (shell.getWindowVa === 0 || shell.sendMsgTimeoutVa === 0 || st.hwndTray === 0) {
-						st.step = ShellStep.PaintFg;
+				case ShellStep.FindTrayNotify:
+					if (!isXp || st.hwndTray === 0 || shell.findWindowExVa === 0) {
+						st.step = ShellStep.RedrawTray;
 						continue;
 					}
-					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [st.hwndTray, GW_CHILD]);
-				case ShellStep.PaintTrayChild:
-					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
-						st.hwndTrayChild,
-						WM_PAINT,
+					if (!writeClassName(ram, pg, strVa, 'TrayNotifyWnd', saved.isWin9x)) {
+						st.step = ShellStep.RedrawTray;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.findWindowExVa, [
+						st.hwndTray,
+						0,
+						strVa,
+						0,
+					]);
+				case ShellStep.NotifyTrayNotifyTheme:
+					if (st.hwndTrayNotify === 0 || shell.postMsgVa === 0) {
+						st.step = ShellStep.RedrawTrayNotify;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.postMsgVa, [
+						st.hwndTrayNotify,
+						WM_THEMECHANGED,
 						0,
 						0,
-						SMTO_ABORTIFHUNG,
-						SMTO_TIMEOUT_MS,
-						rectVa,
 					]);
-				case ShellStep.GetTrayFirstGrandchild:
-					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [st.hwndTrayChild, GW_CHILD]);
-				case ShellStep.PaintTrayGrandchild:
-					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
-						st.hwndTrayGrandchild,
-						WM_PAINT,
+				case ShellStep.RedrawTrayNotify:
+					if (st.hwndTrayNotify === 0 || shell.redrawWindowVa === 0) {
+						st.step = ShellStep.FindTrayClock;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.redrawWindowVa, [
+						st.hwndTrayNotify,
 						0,
 						0,
-						SMTO_ABORTIFHUNG,
-						SMTO_TIMEOUT_MS,
-						rectVa,
+						rdwShell,
 					]);
-				case ShellStep.GetTrayNextGrandchild:
-					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [
-						st.hwndTrayGrandchild,
-						GW_HWNDNEXT,
+				case ShellStep.FindTrayClock:
+					if (st.hwndTrayNotify === 0 || shell.findWindowExVa === 0) {
+						st.step = ShellStep.FindReBar;
+						continue;
+					}
+					if (!writeClassName(ram, pg, strVa, 'TrayClockWClass', saved.isWin9x)) {
+						st.step = ShellStep.FindReBar;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.findWindowExVa, [
+						st.hwndTrayNotify,
+						0,
+						strVa,
+						0,
 					]);
-				case ShellStep.GetTrayNextChild:
-					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [
-						st.hwndTrayChild,
-						GW_HWNDNEXT,
+				case ShellStep.NotifyTrayClockTheme:
+					if (st.hwndTrayClock === 0 || shell.postMsgVa === 0) {
+						st.step = ShellStep.RedrawTrayClock;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.postMsgVa, [
+						st.hwndTrayClock,
+						WM_THEMECHANGED,
+						0,
+						0,
 					]);
-				case ShellStep.PaintFg:
-					if (shell.sendMsgTimeoutVa === 0 || st.hwndFg === 0) {
+				case ShellStep.RedrawTrayClock:
+					if (st.hwndTrayClock === 0 || shell.redrawWindowVa === 0) {
+						st.step = ShellStep.FindReBar;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.redrawWindowVa, [
+						st.hwndTrayClock,
+						0,
+						0,
+						rdwShell,
+					]);
+				case ShellStep.FindReBar:
+					if (st.hwndTray === 0 || shell.findWindowExVa === 0) {
+						st.step = ShellStep.RedrawTray;
+						continue;
+					}
+					if (!writeClassName(ram, pg, strVa, 'ReBarWindow32', saved.isWin9x)) {
+						st.step = ShellStep.RedrawTray;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.findWindowExVa, [
+						st.hwndTray,
+						0,
+						strVa,
+						0,
+					]);
+				case ShellStep.NotifyReBarTheme:
+					if (st.hwndReBar === 0 || shell.postMsgVa === 0) {
+						st.step = ShellStep.RedrawReBar;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.postMsgVa, [
+						st.hwndReBar,
+						WM_THEMECHANGED,
+						0,
+						0,
+					]);
+				case ShellStep.RedrawReBar:
+					if (st.hwndReBar === 0 || shell.redrawWindowVa === 0) {
+						st.step = ShellStep.RedrawTray;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.redrawWindowVa, [
+						st.hwndReBar,
+						0,
+						0,
+						rdwShell,
+					]);
+				case ShellStep.RedrawTray: {
+					const targetHwnd = st.hwndTray !== 0 ? st.hwndTray : st.hwndProgman;
+					if (shell.redrawWindowVa === 0 || targetHwnd === 0) {
 						st.step = ShellStep.Done;
 						return false;
 					}
-					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
-						st.hwndFg,
-						WM_PAINT,
+					const rdwTray = isXp && st.hwndTray !== 0
+						? rdwShell | RDW_ERASENOW | RDW_UPDATENOW
+						: rdwShell;
+					return this.dispatchWin32Call(cpu, machine, saved, shell.redrawWindowVa, [
+						targetHwnd,
 						0,
 						0,
-						SMTO_ABORTIFHUNG,
-						SMTO_TIMEOUT_MS,
-						rectVa,
+						rdwTray,
 					]);
+				}
 				case ShellStep.Done:
 					return false;
 			}
@@ -2264,10 +2359,9 @@ export class GuestDisplayResizer {
 							hwndDefView: 0,
 							hwndListView: 0,
 							hwndTray: 0,
-							hwndTrayChild: 0,
-							hwndTrayGrandchild: 0,
-							trayChildrenPainted: 0,
-							trayGrandchildrenPainted: 0,
+							hwndTrayNotify: 0,
+							hwndTrayClock: 0,
+							hwndReBar: 0,
 							hwndWorker: 0,
 							hwndFg: 0,
 							tbH: 0,
@@ -2388,6 +2482,9 @@ export class GuestDisplayResizer {
 				st.step = retVal !== 0 ? ShellStep.PosListView : ShellStep.FindWorkerW;
 				break;
 			case ShellStep.PosListView:
+				st.step = ShellStep.ArrangeListView;
+				break;
+			case ShellStep.ArrangeListView:
 				st.step = ShellStep.FindWorkerW;
 				break;
 			case ShellStep.FindTray:
@@ -2409,12 +2506,14 @@ export class GuestDisplayResizer {
 				break;
 			}
 			case ShellStep.SetWorkArea:
-				st.step = st.hwndTray !== 0 ? ShellStep.NotifyTray : ShellStep.FindProgman;
-				break;
-			case ShellStep.NotifyTray:
-				st.step = ShellStep.PosTray;
+				// Position Shell_TrayWnd before WM_DISPLAYCHANGE so TrayNotifyWnd computes its
+				// right-edge offset against the new width instead of leaving a black 95px gap.
+				st.step = st.hwndTray !== 0 ? ShellStep.PosTray : ShellStep.FindProgman;
 				break;
 			case ShellStep.PosTray:
+				st.step = ShellStep.NotifyTray;
+				break;
+			case ShellStep.NotifyTray:
 				st.step = ShellStep.FindProgman;
 				break;
 			case ShellStep.FindWorkerW:
@@ -2454,62 +2553,42 @@ export class GuestDisplayResizer {
 				st.step = ShellStep.RedrawAllDesktop;
 				break;
 			case ShellStep.RedrawAllDesktop:
-				st.step = ShellStep.PaintProgman;
+				st.step = ShellStep.NotifyTrayTheme;
 				break;
-			case ShellStep.PaintProgman:
-				st.step = ShellStep.PaintDefView;
+			case ShellStep.NotifyTrayTheme:
+				st.step = ShellStep.FindTrayNotify;
 				break;
-			case ShellStep.PaintDefView:
-				st.step = ShellStep.PaintListView;
+			case ShellStep.FindTrayNotify:
+				st.hwndTrayNotify = retVal;
+				st.step = retVal !== 0 ? ShellStep.NotifyTrayNotifyTheme : ShellStep.FindReBar;
 				break;
-			case ShellStep.PaintListView:
-				st.step = ShellStep.PaintTray;
+			case ShellStep.NotifyTrayNotifyTheme:
+				st.step = ShellStep.RedrawTrayNotify;
 				break;
-			case ShellStep.PaintTray:
-				st.step = ShellStep.GetTrayFirstChild;
+			case ShellStep.RedrawTrayNotify:
+				st.step = ShellStep.FindTrayClock;
 				break;
-			case ShellStep.GetTrayFirstChild:
-				st.hwndTrayChild = retVal;
-				st.trayChildrenPainted = 0;
-				st.step = retVal !== 0 ? ShellStep.PaintTrayChild : ShellStep.PaintFg;
+			case ShellStep.FindTrayClock:
+				st.hwndTrayClock = retVal;
+				st.step = retVal !== 0 ? ShellStep.NotifyTrayClockTheme : ShellStep.FindReBar;
 				break;
-			case ShellStep.PaintTrayChild:
-				st.trayChildrenPainted++;
-				st.step = ShellStep.GetTrayFirstGrandchild;
+			case ShellStep.NotifyTrayClockTheme:
+				st.step = ShellStep.RedrawTrayClock;
 				break;
-			case ShellStep.GetTrayFirstGrandchild:
-				st.hwndTrayGrandchild = retVal;
-				st.trayGrandchildrenPainted = 0;
-				st.step =
-					retVal !== 0
-						? ShellStep.PaintTrayGrandchild
-						: st.trayChildrenPainted < 8
-							? ShellStep.GetTrayNextChild
-							: ShellStep.PaintFg;
+			case ShellStep.RedrawTrayClock:
+				st.step = ShellStep.FindReBar;
 				break;
-			case ShellStep.PaintTrayGrandchild:
-				st.trayGrandchildrenPainted++;
-				st.step =
-					st.trayGrandchildrenPainted < 6
-						? ShellStep.GetTrayNextGrandchild
-						: st.trayChildrenPainted < 8
-							? ShellStep.GetTrayNextChild
-							: ShellStep.PaintFg;
+			case ShellStep.FindReBar:
+				st.hwndReBar = retVal;
+				st.step = retVal !== 0 ? ShellStep.NotifyReBarTheme : ShellStep.RedrawTray;
 				break;
-			case ShellStep.GetTrayNextGrandchild:
-				st.hwndTrayGrandchild = retVal;
-				st.step =
-					retVal !== 0
-						? ShellStep.PaintTrayGrandchild
-						: st.trayChildrenPainted < 8
-							? ShellStep.GetTrayNextChild
-							: ShellStep.PaintFg;
+			case ShellStep.NotifyReBarTheme:
+				st.step = ShellStep.RedrawReBar;
 				break;
-			case ShellStep.GetTrayNextChild:
-				st.hwndTrayChild = retVal;
-				st.step = retVal !== 0 ? ShellStep.PaintTrayChild : ShellStep.PaintFg;
+			case ShellStep.RedrawReBar:
+				st.step = ShellStep.RedrawTray;
 				break;
-			case ShellStep.PaintFg:
+			case ShellStep.RedrawTray:
 			case ShellStep.Done:
 				st.step = ShellStep.Done;
 				break;

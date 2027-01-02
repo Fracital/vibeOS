@@ -139,6 +139,7 @@ export function restore(raw: Uint8Array, cpus: number): string {
 	vm.restoreState(raw);
 	mouseSync.reset();
 	win30DisplayResizer.reset();
+	win30DisplayResizer.onRestore(vm);
 	sandboXpMouse = false;
 	lastX = lastY = null;
 	lastButtons = 0;

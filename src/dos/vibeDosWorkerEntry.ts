@@ -1346,6 +1346,7 @@ export class VibeDosDedicatedWorker {
 			this.guestWindowSync.reset();
 			this.win31DisplayResizer.reset();
 			this.win30DisplayResizer.reset();
+			this.win30DisplayResizer.onRestore(this.machine);
 			this.guestWindowsAtMs = 0;
 			this.guestWindowsKey = '';
 			this.modernCursorState.reset();
@@ -1819,6 +1820,7 @@ export class VibeDosDedicatedWorker {
 			this.guestWindowSync.reset();
 			this.win31DisplayResizer.reset();
 			this.win30DisplayResizer.reset();
+			if (msg.stateBytes) this.win30DisplayResizer.onRestore(machine);
 			this.guestWindowsKey = '';
 			this.modernCursorState.reset();
 			machine.setHostDomCursorActive(this.hostDomCursorActive);

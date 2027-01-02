@@ -225,10 +225,11 @@ function resolveRealOrdinal(
 // Patches Windows 3.0 VGA.DRV hardcoded EGA/VGA latch-scratch and saved-flag
 // memory operands (0xA000:0xBFF8..0xBFFF) to 0xA000:0xFFF8..0xFFFF so modes
 // larger than 48 KiB (944x532, 928x552, 800x600) do not leave stray 8px dashes.
-function relocateWin30LatchScratch(ram: Uint8Array, segBase: number, segSize: number): void {
+function relocateWin30LatchScratch(ram: Uint8Array, segBase: number, segSize: number): number {
 	const len = Math.min(segSize, 0x10000);
 	const end = Math.min(ram.length, segBase + len);
-	if (end - segBase < 4) return;
+	if (end - segBase < 4) return 0;
+	let count = 0;
 	for (let p = segBase; p + 4 <= end; p++) {
 		const b0 = ram[p];
 		const b1 = ram[p + 1];
@@ -245,9 +246,38 @@ function relocateWin30LatchScratch(ram: Uint8Array, segBase: number, segSize: nu
 			(b2 === 0xff && b0 === 0x26 && (b1 === 0xa0 || b1 === 0xa2));
 		if (match) {
 			ram[p + 3] = 0xff;
+			count++;
 			p += 3;
 		}
 	}
+	return count;
+}
+
+// Clears a baked single-byte VGA.DRV latch-scratch dash at 0xA000:0xBFFC when all four
+// planes match above and below at 0xBFFC +/- stride and at least one plane differs at 0xBFFC.
+function clearStaleWin30LatchDash(machine: VibeDosMachine, w: number, h: number): boolean {
+	const stride = w >>> 3;
+	const visible = stride * h;
+	const off = 0xbffc;
+	if (stride === 0 || off < stride || off + stride >= visible) return false;
+	const planes = machine.vga.planes;
+	const fill = [0, 0, 0, 0];
+	let anyDiff = false;
+	for (let p = 0; p < 4; p++) {
+		const plane = planes[p];
+		if (!plane || off + stride >= plane.length) return false;
+		const above = plane[off - stride];
+		const below = plane[off + stride];
+		if (above !== below) return false;
+		if (plane[off] !== above) anyDiff = true;
+		fill[p] = above;
+	}
+	if (!anyDiff) return false;
+	for (let p = 0; p < 4; p++) {
+		planes[p][off] = fill[p];
+	}
+	machine.vga.dirty = true;
+	return true;
 }
 
 // Patches Win3.0 VGA.DRV seg 6 (DO_POLYLINES): 0xE4 mov di, h-1, 0xE7 mov si, w-1,
@@ -432,6 +462,45 @@ export class Win30DisplayResizer {
 	}
 
 	/**
+	 * Adopts a pre-resized real-mode Windows 3.0 planar VGA snapshot on restore so VGA.DRV
+	 * latch scratch bytes (0xBFF8..0xBFFF) are relocated and any baked 0xBFFC dash is cleared.
+	 */
+	onRestore(machine: VibeDosMachine): boolean {
+		const cpu = machine.cpu;
+		if ((cpu.mmu.cr0 & 1) !== 0) return false;
+		if (machine.svga.isEnabled() || !machine.vga.isPlanarMode()) return false;
+		const w = machine.vga.width;
+		const h = machine.vga.height;
+		if ((w <= 640 && h <= 480) || (w & 7) !== 0) return false;
+
+		const ram = machine.memory.ram;
+		const modDisp = findRealNeModule(ram, 'DISPLAY');
+		if (!modDisp || modDisp.segs.length < 10) return false;
+		const disp1Seg = modDisp.segs[0].handle;
+		if (disp1Seg < 0x0500) return false;
+		const maps = buildGlobalHeapMaps(ram, disp1Seg);
+		if (!maps) return false;
+		const { hmap, smap } = maps;
+
+		let relocated = 0;
+		for (let idx1 = 1; idx1 <= modDisp.segs.length; idx1++) {
+			const e = modDisp.segs[idx1 - 1];
+			if (!e || e.handle === 0) continue;
+			const mapped = hmap.get(e.handle);
+			const seg = mapped !== undefined ? mapped : e.handle >= 0x0500 ? e.handle : 0;
+			if (seg === 0) continue;
+			const size = smap.get(seg) ?? e.flen;
+			relocated += relocateWin30LatchScratch(ram, seg << 4, size);
+		}
+		if (relocated > 0) {
+			cpu.invalidateCodeCache();
+			clearStaleWin30LatchDash(machine, w, h);
+			return true;
+		}
+		return false;
+	}
+
+	/**
 	 * Attempts a live dynamic planar VGA resize on a running Real-Mode Windows 3.0 or 2.03 guest.
 	 * Returns true if recognized and handled, or false otherwise.
 	 */
@@ -443,7 +512,10 @@ export class Win30DisplayResizer {
 		const { width: newW, height: newH } = fitPlanarVgaSize(requestedW, requestedH);
 		const oldW = machine.vga.width;
 		const oldH = machine.vga.height;
-		if (oldW === newW && oldH === newH) return true;
+		if (oldW === newW && oldH === newH) {
+			this.onRestore(machine);
+			return true;
+		}
 
 		const ram = machine.memory.ram;
 		const modDisp = findRealNeModule(ram, 'DISPLAY');
