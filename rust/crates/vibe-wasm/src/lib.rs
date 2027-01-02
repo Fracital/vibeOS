@@ -3051,6 +3051,15 @@ pub unsafe extern "C" fn vibe_jit_take_dirty_pages(h: *mut Host, out_ptr: *mut u
 	let total = m.board.hw.code_writes.len();
 	let mut consumed = 0usize;
 	let mut out_n = 0usize;
+	let is_real16 = (h.jit.state.mode_flags
+		& (jit_emit::MODE_IS32 | jit_emit::MODE_PM16 | jit_emit::MODE_V86 | jit_emit::MODE_PAGING))
+		== 0
+		&& (h.jit.state.mode_flags & jit_emit::MODE_ELIGIBLE) != 0;
+	let data_only_limit = if is_real16 {
+		jit_emit::SMC_DATA_ONLY_QUARANTINE_LIMIT_REAL16
+	} else {
+		jit_emit::SMC_DATA_ONLY_QUARANTINE_LIMIT
+	};
 	for i in 0..total {
 		if out_n >= max_count as usize {
 			break;
@@ -3059,9 +3068,9 @@ pub unsafe extern "C" fn vibe_jit_take_dirty_pages(h: *mut Host, out_ptr: *mut u
 		let phys = pfn << 12;
 		consumed = i + 1;
 		if !h.jit.has_code_changed(&m.board.hw.ram, phys) {
-			if !h.jit.note_data_only_smc_hit(phys) {
-				// Mixed code+data page (e.g. XP 0x46e828) or rare same-value write: re-arm without eviction.
-				// watch_code_page expects a physical byte address (it shifts >> 12 internally), not a pfn.
+			if !h.jit.note_data_only_smc_hit_with_limit(phys, data_only_limit) {
+				// Mixed code+data page (e.g. XP 0x46e828 or real-mode DOS/Win1-3 segments):
+				// re-arm without eviction. watch_code_page takes a physical byte address.
 				m.board.hw.watch_code_page(phys as u64);
 				continue;
 			}
@@ -3630,6 +3639,73 @@ mod tests {
 		}
 		assert_eq!(unsafe { vibe_jit_load_seg(h, 0, 0x0000) }, 0);
 		assert_eq!(unsafe { vibe_jit_load_seg(h, 3, 0x0000) }, 0);
+
+		unsafe { vibe_destroy_machine(h) };
+	}
+
+	#[test]
+	fn real_mode_data_only_smc_avoids_early_quarantine() {
+		let vds = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, false);
+		let h = unsafe { make_restored_host(&vds) };
+		let phys = 0x15000u32;
+		{
+			let host_ref = unsafe { &mut *h };
+			let m = host_ref.machine.as_mut().unwrap();
+			m.board.hw.ram[phys as usize] = 0x90;
+			host_ref.jit.state.mode_flags = jit_emit::MODE_ELIGIBLE;
+			host_ref.jit.record_code_byte(phys, 0, 0x90);
+			host_ref.jit.protect_code_page(&m.board.hw.ram, phys);
+			m.board.hw.watch_code_page(phys as u64);
+		}
+
+		// Speculative EXIT_SMC traps in fill_tlb must not increment smc_page_hits or quarantine.
+		for _ in 0..10 {
+			let rc = unsafe { vibe_jit_fill_tlb(h, phys + 0x100, 1) };
+			assert_eq!(rc, 0);
+			assert_eq!(unsafe { &*h }.jit.state.exit_reason, jit_emit::EXIT_SMC);
+		}
+		{
+			let host_ref = unsafe { &*h };
+			assert!(host_ref.jit.smc_thrash_pages.is_empty());
+			assert_eq!(host_ref.jit.smc_page_hits.get(&phys).copied().unwrap_or(0), 0);
+		}
+
+		// Real-mode data-only writes tolerate > 8 hits without evicting or quarantining.
+		let mut out = [0u32; 8];
+		{
+			let host_ref = unsafe { &mut *h };
+			let m = host_ref.machine.as_mut().unwrap();
+			for _ in 0..20 {
+				m.board.hw.code_writes.push(phys >> 12);
+			}
+		}
+		assert_eq!(unsafe { vibe_jit_take_dirty_pages(h, out.as_mut_ptr(), 8) }, 0);
+		assert!(unsafe { &*h }.jit.code_pages.contains(&phys));
+		assert!(unsafe { &*h }.jit.smc_thrash_pages.is_empty());
+
+		// A real code-byte change still immediately evicts and returns phys.
+		unsafe { &mut *h }.machine.as_mut().unwrap().board.hw.ram[phys as usize] = 0xCC;
+		unsafe { &mut *h }.machine.as_mut().unwrap().board.hw.code_writes.push(phys >> 12);
+		assert_eq!(unsafe { vibe_jit_take_dirty_pages(h, out.as_mut_ptr(), 8) }, 1);
+		assert_eq!(out[0], phys);
+		assert!(!unsafe { &*h }.jit.code_pages.contains(&phys));
+
+		// 32-bit mode keeps the tighter SMC_DATA_ONLY_QUARANTINE_LIMIT (8).
+		{
+			let host_ref = unsafe { &mut *h };
+			let m = host_ref.machine.as_mut().unwrap();
+			m.board.hw.ram[phys as usize] = 0x90;
+			host_ref.jit.state.mode_flags = jit_emit::MODE_ELIGIBLE | jit_emit::MODE_IS32;
+			host_ref.jit.record_code_byte(phys, 0, 0x90);
+			host_ref.jit.protect_code_page(&m.board.hw.ram, phys);
+			m.board.hw.watch_code_page(phys as u64);
+			for _ in 0..jit_emit::SMC_DATA_ONLY_QUARANTINE_LIMIT {
+				m.board.hw.code_writes.push(phys >> 12);
+			}
+		}
+		assert_eq!(unsafe { vibe_jit_take_dirty_pages(h, out.as_mut_ptr(), 8) }, 1);
+		assert_eq!(out[0], phys);
+		assert!(unsafe { &*h }.jit.smc_thrash_pages.contains(&phys));
 
 		unsafe { vibe_destroy_machine(h) };
 	}

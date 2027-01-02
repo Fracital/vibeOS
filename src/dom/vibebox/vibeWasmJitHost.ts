@@ -107,6 +107,11 @@ const BATCH_FLAG_USES_SSE = 1 << 0;
 
 const HOT_THRESHOLD = 16;
 const HOT_THRESHOLD_PM16 = 4;
+// Real-mode guests (win101/win203/win30) hit short idle IRQ bursts and mix data/stack into code
+// pages; require a slightly higher warmup count so cold 1-shot blocks do not burn compile time.
+const HOT_THRESHOLD_REAL16 = 32;
+const REAL16_LOW_YIELD_INSNS = 64;
+const REAL16_LOW_YIELD_TRAP_LIMIT = 2;
 const MAX_COMPILES_PER_SLICE = 4;
 const MAX_CACHED_BATCHES = 4096;
 const MAX_ALIASES_PER_EIP = 8;
@@ -128,6 +133,7 @@ const INTERP_BAIL_INSNS = 8192;
 const INTERP_THRASH_SEED_INSNS = 16;
 const INTERP_WARMUP_INSNS = 1024;
 const INTERP_WARMUP_PM16_INSNS = 256;
+const INTERP_REAL16_THRASH_INSNS = 1024;
 const INTERP_SINGLE_BAIL_INSNS = 8;
 const INTERP_SYNC_REJECT_INSNS = 1024;
 const INTERP_REALMODE_INSNS = 8_192;
@@ -159,6 +165,8 @@ export class VibeWasmJitHost {
 	private blacklist = new Map<CtxKey, Set<number>>();
 	private blacklistSize = 0;
 	private thrashSeeds = new Map<CtxKey, Set<number>>();
+	private real16TrapCounts = new Map<CtxKey, Map<number, number>>();
+	private real16TrapCountSize = 0;
 	private pageToBatches = new Map<number, Set<CompiledBatch>>();
 	private batches = new Map<number, CompiledBatch>();
 	private useClock = 0;
@@ -278,6 +286,8 @@ export class VibeWasmJitHost {
 		this.blacklist.clear();
 		this.blacklistSize = 0;
 		this.thrashSeeds.clear();
+		this.real16TrapCounts.clear();
+		this.real16TrapCountSize = 0;
 		this.pageToBatches.clear();
 		this.batches.clear();
 		this.pendingTlbFlushCr3 = -1;
@@ -373,6 +383,34 @@ export class VibeWasmJitHost {
 	private isThrashSeed(ctxKey: CtxKey, eipKey: number): boolean {
 		const set = this.thrashSeeds.get(ctxKey);
 		return set !== undefined && set.has(eipKey);
+	}
+
+	private recordReal16LowYieldTrap(ctxKey: CtxKey, eipKey: number): boolean {
+		let map = this.real16TrapCounts.get(ctxKey);
+		const prev = map ? (map.get(eipKey) ?? 0) : 0;
+		const next = prev + 1;
+		if (next >= REAL16_LOW_YIELD_TRAP_LIMIT) {
+			if (map && map.delete(eipKey)) {
+				this.real16TrapCountSize--;
+				if (map.size === 0) this.real16TrapCounts.delete(ctxKey);
+			}
+			this.blacklistKey(ctxKey, eipKey);
+			return true;
+		}
+		if (prev === 0) {
+			if (this.real16TrapCountSize >= MAX_MISS_COUNTS) {
+				this.real16TrapCounts.clear();
+				this.real16TrapCountSize = 0;
+				map = undefined;
+			}
+			if (!map) {
+				map = new Map();
+				this.real16TrapCounts.set(ctxKey, map);
+			}
+			this.real16TrapCountSize++;
+		}
+		map!.set(eipKey, next);
+		return false;
 	}
 
 	private markThrashSeed(ctxKey: CtxKey, eipKey: number): void {
@@ -588,6 +626,15 @@ export class VibeWasmJitHost {
 			if (ctxMap.size === 0) this.blocksByCtx.delete(ctxKey);
 		} else if (head !== origHead) {
 			ctxMap.set(eipKey, head);
+		}
+	}
+
+	private dropReal16LowYieldEntry(ctxKey: CtxKey, curBlockEip: number, batch: CompiledBatch): void {
+		if (batch.entries.length <= 1) {
+			this.batches.delete(batch.id);
+			this.removeBatchReferences(batch);
+		} else {
+			this.removeEntryFromCtx(ctxKey, curBlockEip, batch);
 		}
 	}
 
@@ -1401,7 +1448,8 @@ export class VibeWasmJitHost {
 			let entry = inMissCooldown ? null : this.resolveActiveEntry(ctxMap?.get(eip));
 
 			const isPm16 = (modeFlags & MODE_PM16) !== 0;
-			const hotThreshold = isPm16 ? HOT_THRESHOLD_PM16 : HOT_THRESHOLD;
+			const isReal16 = (modeFlags & (MODE_IS32 | MODE_PM16 | MODE_V86 | MODE_PAGING)) === 0;
+			const hotThreshold = isPm16 ? HOT_THRESHOLD_PM16 : isReal16 ? HOT_THRESHOLD_REAL16 : HOT_THRESHOLD;
 			if (!entry && !inMissCooldown) {
 				if (this.isInFlight(ctxKey, eip)) {
 					entry = this.bumpPendingHitAndMaybePromote(ctxKey, eip);
@@ -1421,8 +1469,9 @@ export class VibeWasmJitHost {
 				const isThrashOrBl = this.isThrashSeed(ctxKey, eip) || this.isBlacklisted(ctxKey, eip);
 				const isWarmup = !isThrashOrBl && !inMissCooldown && this.canQueueCompile();
 				const warmupStep = isPm16 ? INTERP_WARMUP_PM16_INSNS : INTERP_WARMUP_INSNS;
+				const thrashStep = isReal16 ? INTERP_REAL16_THRASH_INSNS : INTERP_THRASH_SEED_INSNS;
 				const step = isThrashOrBl
-					? INTERP_THRASH_SEED_INSNS
+					? thrashStep
 					: inMissCooldown
 						? INTERP_WARMUP_PM16_INSNS
 						: this.isInFlight(ctxKey, eip)
@@ -1507,6 +1556,11 @@ export class VibeWasmJitHost {
 				} else if (reason === EXIT_SMC) {
 					// Let the interpreter perform the write and let vibe_jit_take_dirty_pages verify
 					// whether compiled code bytes actually changed before evicting mixed code+data pages.
+					if (isReal16 && sliceExecuted < REAL16_LOW_YIELD_INSNS) {
+						if (this.recordReal16LowYieldTrap(ctxKey, curBlockEip)) {
+							this.dropReal16LowYieldEntry(ctxKey, curBlockEip, entry.batch);
+						}
+					}
 					if (!this.x.vibe_jit_take_dirty_pages) {
 						const phys = view[sBase + ST_MISS_VA_IDX] >>> 0;
 						this.invalidatePhysPage(phys);
@@ -1523,6 +1577,11 @@ export class VibeWasmJitHost {
 					break;
 				} else if (reason === EXIT_BAIL) {
 					this.stats.bails++;
+					if (isReal16 && sliceExecuted < REAL16_LOW_YIELD_INSNS) {
+						if (this.recordReal16LowYieldTrap(ctxKey, curBlockEip)) {
+							this.dropReal16LowYieldEntry(ctxKey, curBlockEip, entry.batch);
+						}
+					}
 					// Do not poison caller entryEip or trigger 64x2048-insn interp cooldown on EXIT_BAIL:
 					// hot VMM/kernel bail sites are single-instruction transitions, not MMIO loops.
 					break;

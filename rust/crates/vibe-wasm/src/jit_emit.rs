@@ -66,6 +66,11 @@ pub const MAX_BLOCK_INSNS: usize = 64;
 pub const MAX_BLOCK_BYTES: usize = 512;
 pub const SMC_THRASH_LIMIT: u32 = 4;
 pub const SMC_DATA_ONLY_QUARANTINE_LIMIT: u32 = 8;
+// Real-mode DOS/Win1-3 segments routinely co-locate mutable globals/flags/buffers inside the same
+// 4 KiB page as hot kernel code (e.g. win30 0x15000/0x18000/0x19000/0x20000). Use a higher
+// data-only quarantine threshold when exact code_snaps confirm no instruction bytes changed so
+// one-byte global writes do not permanently ban the entire code page.
+pub const SMC_DATA_ONLY_QUARANTINE_LIMIT_REAL16: u32 = 256;
 // Strictly below TLB_MISS_COOLDOWN_THRESHOLD (4) so mixed GDT+data pages (e.g. wince600
 // 0x8023097b) move to gdt_thrash_pages + invalidate_seg_cache() before triggering an
 // 8,192-insn interpreter cooldown. FS/GS pops still read live GDT bytes via IMP_LOAD_SEG.
@@ -770,9 +775,14 @@ impl JitContext {
 	/// `SMC_DATA_ONLY_QUARANTINE_LIMIT`, inserts `phys_page` into `smc_thrash_pages` and
 	/// returns true so the caller evicts it once instead of trapping EXIT_SMC on every write.
 	pub fn note_data_only_smc_hit(&mut self, phys_page: u32) -> bool {
+		self.note_data_only_smc_hit_with_limit(phys_page, SMC_DATA_ONLY_QUARANTINE_LIMIT)
+	}
+
+	/// Same as `note_data_only_smc_hit`, using an explicit per-mode quarantine limit.
+	pub fn note_data_only_smc_hit_with_limit(&mut self, phys_page: u32, limit: u32) -> bool {
 		let entry = self.data_only_smc_hits.entry(phys_page).or_insert(0);
 		*entry = entry.saturating_add(1);
-		if *entry >= SMC_DATA_ONLY_QUARANTINE_LIMIT {
+		if *entry >= limit {
 			self.smc_thrash_pages.insert(phys_page);
 			return true;
 		}
@@ -1320,11 +1330,9 @@ impl JitContext {
 				}
 			}
 			if self.code_pages.contains(&phys) {
-				let hits = self.smc_page_hits.entry(phys).or_insert(0);
-				*hits = hits.saturating_add(1);
-				if *hits >= SMC_THRASH_LIMIT {
-					self.smc_thrash_pages.insert(phys);
-				}
+				// Defer smc_page_hits/quarantine to vibe_jit_take_dirty_pages after the interpreter
+				// performs the write so non-code data writes inside mixed 4 KiB real-mode pages do
+				// not count as self-modifying code before has_code_changed() checks the snapshot.
 				self.state.exit_reason = EXIT_SMC;
 				self.state.miss_va = phys;
 				return 0;
