@@ -44,6 +44,7 @@ export const SVGA_MMIO_SIZE = 0x1000; // 4 KiB QEMU stdvga BAR2 (EDID + DISPI MM
 
 export const VBE_DYNAMIC_MODE_16BPP = 0x0160;
 export const VBE_DYNAMIC_MODE_32BPP = 0x0161;
+export const VBE_DYNAMIC_MODE_32BPP_ALT = 0x0162;
 export const VBE_DEFAULT_PREFERRED_WIDTH = 1280;
 export const VBE_DEFAULT_PREFERRED_HEIGHT = 720;
 
@@ -363,7 +364,11 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 			const phys = romBase + i * 16;
 			const mode = mem.readPhys8(phys) | (mem.readPhys8(phys + 1) << 8);
 			if (mode === 0) break;
-			if (mode === VBE_DYNAMIC_MODE_16BPP || mode === VBE_DYNAMIC_MODE_32BPP) {
+			if (
+				mode === VBE_DYNAMIC_MODE_16BPP ||
+				mode === VBE_DYNAMIC_MODE_32BPP ||
+				mode === VBE_DYNAMIC_MODE_32BPP_ALT
+			) {
 				const bpp = mode === VBE_DYNAMIC_MODE_16BPP ? 16 : 32;
 				writeRealModeVbeModeDesc(mem, phys, { mode, width, height, bpp });
 			}
@@ -1307,7 +1312,10 @@ export function installRealModeVbeRom(
 	const pref = svga ? svga.getPreferredDisplaySize() : null;
 	for (const m of modes) {
 		const resolved =
-			pref && (m.mode === VBE_DYNAMIC_MODE_16BPP || m.mode === VBE_DYNAMIC_MODE_32BPP)
+			pref &&
+			(m.mode === VBE_DYNAMIC_MODE_16BPP ||
+				m.mode === VBE_DYNAMIC_MODE_32BPP ||
+				m.mode === VBE_DYNAMIC_MODE_32BPP_ALT)
 				? { mode: m.mode, width: pref.width, height: pref.height, bpp: m.bpp }
 				: m;
 		writeRealModeVbeModeDesc(memory, tblPhys, resolved);

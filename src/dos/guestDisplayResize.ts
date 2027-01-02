@@ -11,7 +11,7 @@
 //    non-NX guests), and restores all registers and patched bytes on return.
 
 import type { Cpu16 } from './cpu16';
-import { VBE_DYNAMIC_MODE_16BPP, VBE_DYNAMIC_MODE_32BPP } from './svga';
+import { VBE_DYNAMIC_MODE_16BPP, VBE_DYNAMIC_MODE_32BPP, VBE_DYNAMIC_MODE_32BPP_ALT } from './svga';
 import type { VibeDosMachine } from './vibeDos';
 
 export const CB_DISPLAY_RESIZE = 0xC1;
@@ -67,6 +67,7 @@ const DEVMODEA_SIZE = 156;
 const VGAPNP_MODE_SIZE = 0x3C;
 const VBE_LFB_DYNAMIC_16BPP = VBE_DYNAMIC_MODE_16BPP | 0x4000;
 const VBE_LFB_DYNAMIC_32BPP = VBE_DYNAMIC_MODE_32BPP | 0x4000;
+const VBE_LFB_DYNAMIC_32BPP_ALT = VBE_DYNAMIC_MODE_32BPP_ALT | 0x4000;
 const LFB_BASE_DEFAULT = 0xE000_0000;
 const DYNAMIC_MODE_KERNEL_SCAN_CAP = 64 * 1024 * 1024;
 const DYNAMIC_MODE_SCAN_CAP = 1024 * 1024 * 1024;
@@ -157,6 +158,7 @@ interface ResizeRequest {
 	attempts: number;
 	polls: number;
 	isFallback: boolean;
+	needsModePatch: boolean;
 	fallbacks: Array<[number, number]>;
 }
 
@@ -290,10 +292,32 @@ interface DynamicModeCache {
 	vmiEntries: Array<[number, number, number]>;
 	/** NT 4.0 vbemp.sys pair of dynamic 32bpp slots [slot9, slot10] as [miPa, mnPa]. */
 	vbempNt4Pair: [[number, number], [number, number]] | null;
+	/** Original mode numbers for [slot9, slot10] so the inactive slot is restored instead of aliased. */
+	nt4OrigMn: [number, number];
 	nt4SlotParity: number;
 	nt4DmSlot: [number, number];
+	/** Additional "framebuf" DEVMODEW copies matching each NT 4.0 slot beyond the first (up to 4). */
+	nt4DmExtra: [number[], number[]];
 	lastNt4Dim: [number, number] | null;
+	/** Initial snapshot (width, height) recorded before the first NT 4.0 dynamic mode patch. */
+	initialNt4Dim: [number, number] | null;
 	scannedOnce: boolean;
+}
+
+function createEmptyModeCache(scannedOnce = false): DynamicModeCache {
+	return {
+		vgapnpModes: [],
+		win32kDevmodes: [],
+		vmiEntries: [],
+		vbempNt4Pair: null,
+		nt4OrigMn: [0, 0],
+		nt4SlotParity: 0,
+		nt4DmSlot: [-1, -1],
+		nt4DmExtra: [[], []],
+		lastNt4Dim: null,
+		initialNt4Dim: null,
+		scannedOnce,
+	};
 }
 
 interface Paging32 {
@@ -1198,17 +1222,8 @@ function isZeroPage(ram: Uint8Array, u32: Uint32Array | null, pageStart: number,
 	return true;
 }
 
-function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCache {
-	const cache: DynamicModeCache = {
-		vgapnpModes: [],
-		win32kDevmodes: [],
-		vmiEntries: [],
-		vbempNt4Pair: null,
-		nt4SlotParity: 0,
-		nt4DmSlot: [-1, -1],
-		lastNt4Dim: null,
-		scannedOnce: true,
-	};
+export function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCache {
+	const cache = createEmptyModeCache(true);
 	const scanEnd = Math.min(ram.length, DYNAMIC_MODE_SCAN_CAP);
 	if (scanEnd <= 0x10_0004) return cache;
 
@@ -1308,7 +1323,9 @@ function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCac
 			for (let qPage = 0x10_0000; qPage + 0x2C + 0x1FE <= scanEnd && !foundPair; qPage += 0x1000) {
 				const qEnd = Math.min(qPage + 0x1000, scanEnd);
 				if (isZeroPage(ram, u32, qPage, qEnd)) continue;
-				for (let q = qPage; q < qEnd && q + 0x2C + 0x1FE <= scanEnd; q++) {
+				// Step back 3 bytes so a cross-page LFB address (e.g. 0xE0000000 LE) still matches.
+				const qStart = Math.max(0x10_0000, qPage - 3);
+				for (let q = qStart; q < qEnd && q + 0x2C + 0x1FE <= scanEnd; q++) {
 					if (ram[q + 0x28] === b0 && ram[q + 0x29] === b1 && ram[q + 0x2A] === b2 && ram[q + 0x2B] === b3) {
 						if (
 							isVbempNt4ModeInfo(ram, q, lfbBase) &&
@@ -1325,6 +1342,10 @@ function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCac
 								[q, modeNumPa],
 								[q + 0xFF, modeNumPa + 2],
 							];
+							cache.nt4OrigMn = [
+								rd16(ram, modeNumPa) || 0x4140,
+								rd16(ram, modeNumPa + 2) || 0x4141,
+							];
 							foundPair = true;
 							break;
 						}
@@ -1337,7 +1358,8 @@ function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCac
 	return cache;
 }
 
-function findNt4CachedFramebufDevmode(ram: Uint8Array, w: number, h: number): number {
+function findNt4CachedFramebufDevmodes(ram: Uint8Array, w: number, h: number): number[] {
+	const found: number[] = [];
 	const scanEnd = Math.min(ram.length, DYNAMIC_MODE_SCAN_CAP);
 	const FRAMEBUF_PREFIX = 0x0072_0066;
 	const u32 = makeU32View(ram);
@@ -1346,13 +1368,67 @@ function findNt4CachedFramebufDevmode(ram: Uint8Array, w: number, h: number): nu
 		if (isZeroPage(ram, u32, pageStart, pageEnd)) continue;
 		for (let pa = pageStart; pa < pageEnd && pa + DEVMODEW_SIZE <= scanEnd; pa += 4) {
 			if (rd32(ram, pa) === FRAMEBUF_PREFIX) {
-				if (isFramebufDevmode(ram, pa, 32) && rd32(ram, pa + 172) === w && rd32(ram, pa + 176) === h) {
-					return pa;
+				if (
+					isFramebufDevmode(ram, pa, 32) &&
+					rd32(ram, pa + 172) === w &&
+					rd32(ram, pa + 176) === h &&
+					!found.includes(pa)
+				) {
+					found.push(pa);
 				}
 			}
 		}
 	}
-	return -1;
+	return found;
+}
+
+/**
+ * Alternates NT 4.0 vbemp.sys dynamic mode slot parity and claims all win32k.sys cached
+ * "framebuf" DEVMODEW copies without overwriting the currently active mode's entries.
+ */
+export function updateNt4DmSlots(
+	ram: Uint8Array,
+	cache: DynamicModeCache,
+	curSvga: [number, number] | null,
+): void {
+	if (cache.vbempNt4Pair === null) return;
+	if (cache.initialNt4Dim === null && curSvga !== null) {
+		cache.initialNt4Dim = curSvga;
+	}
+	if (cache.lastNt4Dim === null) return;
+
+	const [pw, ph] = cache.lastNt4Dim;
+	cache.nt4SlotParity ^= 1;
+	const claimSlot = (slot: number, w: number, h: number): void => {
+		const other = slot ^ 1;
+		const matches = findNt4CachedFramebufDevmodes(ram, w, h);
+		for (const dm of matches) {
+			if (cache.nt4DmSlot[other] === dm || cache.nt4DmExtra[other].includes(dm)) {
+				continue;
+			}
+			if (cache.nt4DmSlot[slot] < 0) {
+				cache.nt4DmSlot[slot] = dm;
+			} else if (cache.nt4DmSlot[slot] !== dm && !cache.nt4DmExtra[slot].includes(dm)) {
+				cache.nt4DmExtra[slot].push(dm);
+			}
+		}
+	};
+	const prevSlot = cache.nt4SlotParity ^ 1;
+	const curSlot = cache.nt4SlotParity;
+	if (cache.nt4DmSlot[prevSlot] < 0) {
+		claimSlot(prevSlot, pw, ph);
+	}
+	if (cache.nt4DmSlot[1] < 0 && cache.initialNt4Dim !== null) {
+		claimSlot(1, cache.initialNt4Dim[0], cache.initialNt4Dim[1]);
+	}
+	if (cache.nt4DmSlot[curSlot] < 0) {
+		const [miPa] = cache.vbempNt4Pair[curSlot];
+		const miW = rd16(ram, miPa + 0x12);
+		const miH = rd16(ram, miPa + 0x14);
+		if (curSvga === null || miW !== curSvga[0] || miH !== curSvga[1]) {
+			claimSlot(curSlot, miW, miH);
+		}
+	}
 }
 
 function nextPowerOfTwo(v: number): number {
@@ -1361,7 +1437,7 @@ function nextPowerOfTwo(v: number): number {
 	return p;
 }
 
-function applyDynamicModePatches(
+export function applyDynamicModePatches(
 	ram: Uint8Array,
 	cache: DynamicModeCache,
 	width: number,
@@ -1409,19 +1485,34 @@ function applyDynamicModePatches(
 
 	if (cache.vbempNt4Pair) {
 		const idx = cache.nt4SlotParity & 1;
+		const other = idx ^ 1;
+		const [, otherMnPa] = cache.vbempNt4Pair[other];
+		const origOther = cache.nt4OrigMn[other] || (other === 0 ? 0x4140 : 0x4141);
+		// Restore the inactive slot's original mode number so consecutive NT 4.0 resizes never
+		// leave two slots aliased to 0x4161 (which mismatches vbemp ScreenStride vs SVGA xres).
+		wr16(ram, otherMnPa, origOther);
+
 		const [miPa, mnPa] = cache.vbempNt4Pair[idx];
 		const pitch = (width * 4) & 0xFFFF;
-		wr16(ram, mnPa, VBE_LFB_DYNAMIC_32BPP);
+		const dynMode = idx === 0 ? VBE_LFB_DYNAMIC_32BPP : VBE_LFB_DYNAMIC_32BPP_ALT;
+		wr16(ram, mnPa, dynMode);
 		wr16(ram, miPa + 0x10, pitch);
 		wr16(ram, miPa + 0x12, width);
 		wr16(ram, miPa + 0x14, height);
 		wr16(ram, miPa + 0x32, pitch);
 		count++;
-		const dmPa = cache.nt4DmSlot[idx];
-		if (dmPa >= 0 && isFramebufDevmode(ram, dmPa, 32)) {
-			wr32(ram, dmPa + 172, width);
-			wr32(ram, dmPa + 176, height);
+		const primaryDm = cache.nt4DmSlot[idx];
+		if (primaryDm >= 0 && isFramebufDevmode(ram, primaryDm, 32)) {
+			wr32(ram, primaryDm + 172, width);
+			wr32(ram, primaryDm + 176, height);
 			count++;
+		}
+		for (const dmPa of cache.nt4DmExtra[idx]) {
+			if (dmPa >= 0 && isFramebufDevmode(ram, dmPa, 32)) {
+				wr32(ram, dmPa + 172, width);
+				wr32(ram, dmPa + 176, height);
+				count++;
+			}
 		}
 	}
 
@@ -1449,16 +1540,7 @@ function fallbackModesFor(w: number, h: number): Array<[number, number]> {
 export class GuestDisplayResizer {
 	private pending: ResizeRequest | null = null;
 	private target: User32Target | null = null;
-	private modeCache: DynamicModeCache = {
-		vgapnpModes: [],
-		win32kDevmodes: [],
-		vmiEntries: [],
-		vbempNt4Pair: null,
-		nt4SlotParity: 0,
-		nt4DmSlot: [-1, -1],
-		lastNt4Dim: null,
-		scannedOnce: false,
-	};
+	private modeCache: DynamicModeCache = createEmptyModeCache(false);
 	private inFlight: SavedCall | null = null;
 	private inFlightInstrs = 0;
 	private sincePoll = 0;
@@ -1475,16 +1557,7 @@ export class GuestDisplayResizer {
 		}
 		this.pending = null;
 		this.target = null;
-		this.modeCache = {
-			vgapnpModes: [],
-			win32kDevmodes: [],
-			vmiEntries: [],
-			vbempNt4Pair: null,
-			nt4SlotParity: 0,
-			nt4DmSlot: [-1, -1],
-			lastNt4Dim: null,
-			scannedOnce: false,
-		};
+		this.modeCache = createEmptyModeCache(false);
 		this.inFlight = null;
 		this.inFlightInstrs = 0;
 		this.sincePoll = 0;
@@ -1519,7 +1592,12 @@ export class GuestDisplayResizer {
 			const probed = probeKnownUser32(machine.cpu, machine.memory.ram);
 			if (probed) this.target = probed;
 		}
-		this.patchGuestDynamicModes(machine, width, height);
+		// Defer patching while a previous resize or ShellRealign call is in-flight so NT 4.0
+		// never sees mutated mode tables mid-ChangeDisplaySettings / mid-PosTray.
+		const needsModePatch = this.inFlight !== null;
+		if (!needsModePatch) {
+			this.patchGuestDynamicModes(machine, width, height);
+		}
 		this.pending = {
 			requestedWidth: width,
 			requestedHeight: height,
@@ -1530,6 +1608,7 @@ export class GuestDisplayResizer {
 			attempts: 0,
 			polls: 0,
 			isFallback: false,
+			needsModePatch,
 			fallbacks: fallbackModesFor(width, height),
 		};
 		this.sincePoll = POLL_INTERVAL_DISCOVER;
@@ -1556,16 +1635,7 @@ export class GuestDisplayResizer {
 				(pair === null ||
 					(isVbempNt4ModeInfo(ram, pair[0][0], lfbBase) && isVbempNt4ModeInfo(ram, pair[1][0], lfbBase)));
 			if (!valid) {
-				this.modeCache = {
-					vgapnpModes: [],
-					win32kDevmodes: [],
-					vmiEntries: [],
-					vbempNt4Pair: null,
-					nt4SlotParity: 0,
-					nt4DmSlot: [-1, -1],
-					lastNt4Dim: null,
-					scannedOnce: false,
-				};
+				this.modeCache = createEmptyModeCache(false);
 			}
 		}
 
@@ -1579,26 +1649,12 @@ export class GuestDisplayResizer {
 			this.modeCache = scanGuestDynamicModes(ram, lfbBase);
 		}
 
-		if (this.modeCache.vbempNt4Pair !== null && this.modeCache.lastNt4Dim !== null) {
-			// Alternate between slot 9 and slot 10 so vbemp.sys never short-circuits CurrentMode == RequestedMode.
-			this.modeCache.nt4SlotParity ^= 1;
-			if (this.modeCache.nt4DmSlot[0] < 0) {
-				this.modeCache.nt4DmSlot[0] = findNt4CachedFramebufDevmode(
-					ram,
-					this.modeCache.lastNt4Dim[0],
-					this.modeCache.lastNt4Dim[1]
-				);
-			}
-			if (this.modeCache.nt4DmSlot[1] < 0) {
-				this.modeCache.nt4DmSlot[1] = findNt4CachedFramebufDevmode(ram, 800, 600);
-			}
-		}
+		const mode = machine.svga.isEnabled() ? machine.svga.getMode() : null;
+		const curSvga: [number, number] | null =
+			mode !== null && mode.width > 0 && mode.height > 0 ? [mode.width, mode.height] : null;
+		updateNt4DmSlots(ram, this.modeCache, curSvga);
 
-		const patched = applyDynamicModePatches(ram, this.modeCache, width, height, vramCap);
-		if (this.modeCache.vbempNt4Pair !== null) {
-			this.modeCache.lastNt4Dim = [width, height];
-		}
-		return patched;
+		return applyDynamicModePatches(ram, this.modeCache, width, height, vramCap);
 	}
 
 	poll(machine: VibeDosMachine, executed: number): void {
@@ -1621,6 +1677,10 @@ export class GuestDisplayResizer {
 		this.sincePoll = 0;
 
 		const req = this.pending;
+		if (req.needsModePatch) {
+			req.needsModePatch = false;
+			this.patchGuestDynamicModes(machine, req.width, req.height);
+		}
 		req.polls++;
 
 		if (machine.svga.isEnabled()) {
@@ -2312,6 +2372,15 @@ export class GuestDisplayResizer {
 				if (noopUnchanged) {
 					this.finishInFlight(cpu, machine, saved);
 					return;
+				}
+
+				if (
+					this.modeCache.vbempNt4Pair !== null &&
+					curMode !== null &&
+					curMode.width === saved.width &&
+					curMode.height === saved.height
+				) {
+					this.modeCache.lastNt4Dim = [saved.width, saved.height];
 				}
 
 				if (this.pending === null && cpu.cpl === 3 && !cpu.isLongMode64() && this.target) {

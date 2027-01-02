@@ -35,6 +35,7 @@ import {
 	VBE_DISPI_NOCLEARMEM,
 	VBE_DYNAMIC_MODE_16BPP,
 	VBE_DYNAMIC_MODE_32BPP,
+	VBE_DYNAMIC_MODE_32BPP_ALT,
 } from './svga';
 import {
 	BDA_ACTIVE_PAGE,
@@ -427,6 +428,7 @@ export const VBE_MODES: ReadonlyArray<VbeModeEntry> = [
 	// Dynamic host-preferred display size slots (updated live via svga.setPreferredDisplaySize)
 	{ mode: VBE_DYNAMIC_MODE_16BPP, width: VBE_DEFAULT_PREFERRED_WIDTH, height: VBE_DEFAULT_PREFERRED_HEIGHT, bpp: 16 },
 	{ mode: VBE_DYNAMIC_MODE_32BPP, width: VBE_DEFAULT_PREFERRED_WIDTH, height: VBE_DEFAULT_PREFERRED_HEIGHT, bpp: 32 },
+	{ mode: VBE_DYNAMIC_MODE_32BPP_ALT, width: VBE_DEFAULT_PREFERRED_WIDTH, height: VBE_DEFAULT_PREFERRED_HEIGHT, bpp: 32 },
 ];
 
 export class PcBios {
@@ -1835,7 +1837,11 @@ export class PcBios {
 	}
 
 	private resolveVbeMode(modeNum: number): VbeModeEntry | null {
-		if (modeNum === VBE_DYNAMIC_MODE_16BPP || modeNum === VBE_DYNAMIC_MODE_32BPP) {
+		if (
+			modeNum === VBE_DYNAMIC_MODE_16BPP ||
+			modeNum === VBE_DYNAMIC_MODE_32BPP ||
+			modeNum === VBE_DYNAMIC_MODE_32BPP_ALT
+		) {
 			const pref = this.svga
 				? this.svga.getPreferredDisplaySize()
 				: { width: VBE_DEFAULT_PREFERRED_WIDTH, height: VBE_DEFAULT_PREFERRED_HEIGHT };
@@ -1955,6 +1961,7 @@ export class PcBios {
 				}
 
 				cpu.mmu.writeLinear32((buf + 0x28) >>> 0, svga.lfbBase >>> 0, false); // PhysBasePtr
+				cpu.mmu.writeLinear16((buf + 0x32) >>> 0, bytesPerScanLine, false); // LinBytesPerScanLine
 				cpu.ax = 0x004F;
 				return;
 			}
