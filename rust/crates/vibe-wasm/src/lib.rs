@@ -2183,9 +2183,8 @@ fn sync_in_seg_bases(
 }
 
 /// Snapshots guest CPU registers and memory pointers into `Host.jit.state`.
-/// Returns 1 if the CPU is currently in a JIT-eligible mode (32-bit flat protected mode),
-/// 0 otherwise. 16-bit real mode stays on the interpreter because guests like Windows 1.01
-/// interleave code/data/DMA in the same 4 KiB pages and corrupt under the WASM JIT.
+/// Returns 1 if the CPU is currently in a JIT-eligible mode (32-bit flat protected mode,
+/// PM16, paged V86, or 16-bit real mode), 0 otherwise (2 when remapped pages are pending).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
@@ -2223,7 +2222,16 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 				&& (attr & 0x80) != 0
 				&& (attr & 0x1C) != 0x14
 		});
-	if !protected || (v86 && is32) || (!is32 && !pm16 && !(v86 && paging)) {
+	// Allow 16-bit real mode once straddling unpaged SMC writes and MODE_A20 keying are fixed,
+	// but reject unreal/big-real mode where CR0.PE==0 with 32-bit CS/SS or CS.base != CS.sel << 4.
+	let real16 = !protected
+		&& !is32
+		&& !v86
+		&& !paging
+		&& !m.cpu.seg[1].big
+		&& !m.cpu.seg[2].big
+		&& m.cpu.seg[1].base == ((m.cpu.seg[1].selector as u64) << 4);
+	if (!protected && !real16) || (v86 && is32) || (protected && !is32 && !pm16 && !(v86 && paging)) {
 		h.jit.state.mode_flags = 0;
 		return 0;
 	}
@@ -3487,6 +3495,91 @@ mod tests {
 		assert_eq!(st.ss_base, 0);
 		assert_eq!(st.ds_base, 0);
 		assert_eq!(st.ss_sel, 0);
+
+		unsafe { vibe_destroy_machine(h) };
+	}
+
+	#[test]
+	fn real_mode_sync_in_compiles_and_rejects_unreal_mode() {
+		let vds = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, false);
+		let h = unsafe { make_restored_host(&vds) };
+		let code_seg: u16 = 0x1000;
+		let code_base = (code_seg as u64) << 4;
+		{
+			let host_ref = unsafe { &mut *h };
+			let m = host_ref.machine.as_mut().unwrap();
+			m.cpu.sys.cr0 &= !0x8000_0001; // CR0.PG=0, CR0.PE=0
+			m.cpu.rflags &= !0x20100; // VM=0, TF=0
+			m.cpu.sys.halted = false;
+			m.cpu.sys.inhibit = false;
+			m.cpu.sys.cpl = 0;
+			m.cpu.seg[0].selector = 0x0000;
+			m.cpu.seg[0].base = 0x00000;
+			m.cpu.seg[1].selector = code_seg;
+			m.cpu.seg[1].base = code_base;
+			m.cpu.seg[1].big = false;
+			m.cpu.seg[2].selector = 0x2000;
+			m.cpu.seg[2].base = 0x20000;
+			m.cpu.seg[2].big = false;
+			m.cpu.seg[3].selector = 0x3000;
+			m.cpu.seg[3].base = 0x30000;
+			m.cpu.rip = 0x0100;
+			m.cpu.update_mode();
+			m.board.hw.chip.a20 = false;
+			// Write a small real-mode block: add ax, 1; inc cx; jmp short -5 (infinite loop).
+			let addr = (code_base + 0x0100) as usize;
+			m.board.hw.ram[addr..addr + 6].copy_from_slice(&[0x05, 0x01, 0x00, 0x41, 0xEB, 0xFA]);
+		}
+
+		// Standard 16-bit real mode with A20 off must sync in and emit a valid WASM module.
+		assert_eq!(unsafe { vibe_jit_sync_in(h) }, 1);
+		{
+			let st = &unsafe { &*h }.jit.state;
+			assert_ne!(st.mode_flags & jit_emit::MODE_ELIGIBLE, 0);
+			assert_eq!(
+				st.mode_flags
+					& (jit_emit::MODE_IS32
+						| jit_emit::MODE_PM16
+						| jit_emit::MODE_V86
+						| jit_emit::MODE_PAGING
+						| jit_emit::MODE_A20),
+				0
+			);
+			assert_eq!(st.cs_base, code_base as u32);
+		}
+		let seed = 0x0100u32;
+		let mut out_len = 0u32;
+		let ptr = unsafe { vibe_jit_compile_batch(h, &seed, 1, &mut out_len) };
+		assert!(!ptr.is_null(), "real-mode compile must succeed");
+		assert!(out_len > 8);
+		let wasm = unsafe { std::slice::from_raw_parts(ptr, out_len as usize) };
+		assert_eq!(&wasm[..4], b"\0asm");
+		let meta_len = unsafe { vibe_jit_meta_len(h) };
+		let meta_ptr = unsafe { vibe_jit_meta_ptr(h) };
+		assert!(meta_len >= 2 && !meta_ptr.is_null());
+		let meta = unsafe { std::slice::from_raw_parts(meta_ptr, meta_len as usize) };
+		assert!(meta[0] > 0, "expected at least 1 compiled block entry");
+		unsafe { vibe_free(ptr, out_len as usize) };
+
+		// Flipping A20 on must set MODE_A20 in mode_flags.
+		unsafe { &mut *h }.machine.as_mut().unwrap().board.hw.chip.a20 = true;
+		assert_eq!(unsafe { vibe_jit_sync_in(h) }, 1);
+		assert_ne!(unsafe { &*h }.jit.state.mode_flags & jit_emit::MODE_A20, 0);
+
+		// Unreal mode (cs_base != cs_sel << 4) must bail cleanly.
+		unsafe { &mut *h }.machine.as_mut().unwrap().cpu.seg[1].base = code_base + 0x10;
+		assert_eq!(unsafe { vibe_jit_sync_in(h) }, 0);
+		assert_eq!(unsafe { &*h }.jit.state.mode_flags, 0);
+
+		// Big real mode (CS.big=1 while CR0.PE=0) must also bail cleanly.
+		{
+			let m = unsafe { &mut *h }.machine.as_mut().unwrap();
+			m.cpu.seg[1].base = code_base;
+			m.cpu.seg[1].big = true;
+			m.cpu.update_mode();
+		}
+		assert_eq!(unsafe { vibe_jit_sync_in(h) }, 0);
+		assert_eq!(unsafe { &*h }.jit.state.mode_flags, 0);
 
 		unsafe { vibe_destroy_machine(h) };
 	}
