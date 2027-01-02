@@ -151,6 +151,7 @@ fn is_edge_vext_spec(spec: &str) -> bool {
 		"win95"
 			| "winme"
 			| "winnt31"
+			| "winnt351"
 			| "winxp-x64"
 			| "vista"
 			| "win2k"

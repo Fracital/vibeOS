@@ -552,8 +552,11 @@ impl LiveRustReplacer {
 		if let Some(p) = paging {
 			let mapped_mzs = find_mapped_mz_headers(&hw.ram, p);
 			for (image_va, hdr_pa) in mapped_mzs {
-				if visited_hdrs.insert(hdr_pa) {
-					collect_pe32_exports_mapped(&hw.ram, p, image_va, hdr_pa, &mut candidates);
+				if visited_hdrs.insert(hdr_pa)
+					&& collect_pe32_exports_mapped(&hw.ram, p, image_va, hdr_pa, &mut candidates)
+				{
+					self.disable_and_disarm(hw);
+					return 0;
 				}
 			}
 		}
@@ -860,10 +863,23 @@ struct SectionRange {
 }
 
 struct Pe32Header {
+	os_major: u16,
+	subsys_major: u16,
 	size_of_image: u32,
 	export_rva: u32,
 	export_size: u32,
 	sections: Vec<SectionRange>,
+}
+
+impl Pe32Header {
+	/// True for Windows Vista / 7 / 8.x / 10 / 11 (NT 6.0+), where OS COW/relocation
+	/// clones patched `[0xFE, 0x38, 0xC3]` DLL pages (e.g. Vista `KERNEL32.dll!Sleep`) to
+	/// untracked physical addresses, causing `#UD` (`0xC000001D`) in `services.exe` and
+	/// cascading user-mode/win32k crashes even on 1-vCPU guests.
+	#[inline]
+	fn is_nt6_or_later(&self) -> bool {
+		self.os_major >= 6 || self.subsys_major >= 6
+	}
 }
 
 fn paging_of(cpu: &Cpu) -> Paging {
@@ -915,6 +931,8 @@ fn parse_pe32_header(ram: &[u8], hdr_pa: usize) -> Option<Pe32Header> {
 		// Not PE32
 		return None;
 	}
+	let os_major = r16(ram, opt + 40)?;
+	let subsys_major = r16(ram, opt + 48)?;
 	let size_of_image = r32(ram, opt + 56)?;
 	if size_of_image < 0x2000 || size_of_image > 0x1000_0000 {
 		return None;
@@ -950,6 +968,8 @@ fn parse_pe32_header(ram: &[u8], hdr_pa: usize) -> Option<Pe32Header> {
 	}
 
 	Some(Pe32Header {
+		os_major,
+		subsys_major,
 		size_of_image,
 		export_rva,
 		export_size,
@@ -1117,35 +1137,39 @@ fn collect_pe32_exports<F, R>(
 	rva_to_pa: R,
 	read_byte: F,
 	out: &mut Vec<Candidate>,
-) where
+) -> bool
+where
 	R: Fn(u32) -> Option<usize>,
 	F: Fn(u32) -> Option<u8>,
 {
 	let exp = hdr.export_rva;
 	let Some(name_rva) = read_u32_via(&read_byte, exp + 12) else {
-		return;
+		return false;
 	};
 	if name_rva == 0 || name_rva >= hdr.size_of_image {
-		return;
+		return false;
 	}
 	let Some(raw_dll_name) = read_cstr_via(&read_byte, name_rva, 64) else {
-		return;
+		return false;
 	};
 	let Some(module_name) = match_known_module(&raw_dll_name) else {
-		return;
+		return false;
 	};
+	if hdr.is_nt6_or_later() {
+		return true;
+	}
 
-	let Some(num_funcs) = read_u32_via(&read_byte, exp + 20) else { return };
-	let Some(num_names) = read_u32_via(&read_byte, exp + 24) else { return };
-	let Some(addr_funcs) = read_u32_via(&read_byte, exp + 28) else { return };
-	let Some(addr_names) = read_u32_via(&read_byte, exp + 32) else { return };
-	let Some(addr_ords) = read_u32_via(&read_byte, exp + 36) else { return };
+	let Some(num_funcs) = read_u32_via(&read_byte, exp + 20) else { return false };
+	let Some(num_names) = read_u32_via(&read_byte, exp + 24) else { return false };
+	let Some(addr_funcs) = read_u32_via(&read_byte, exp + 28) else { return false };
+	let Some(addr_names) = read_u32_via(&read_byte, exp + 32) else { return false };
+	let Some(addr_ords) = read_u32_via(&read_byte, exp + 36) else { return false };
 
 	if num_names == 0 || num_names > 16384 || num_funcs == 0 || num_funcs > 32768 {
-		return;
+		return false;
 	}
 	if addr_funcs >= hdr.size_of_image || addr_names >= hdr.size_of_image || addr_ords >= hdr.size_of_image {
-		return;
+		return false;
 	}
 
 	let exp_end = exp.saturating_add(hdr.export_size);
@@ -1201,6 +1225,7 @@ fn collect_pe32_exports<F, R>(
 			kind,
 		});
 	}
+	false
 }
 
 fn collect_pe32_exports_mapped(
@@ -1209,9 +1234,9 @@ fn collect_pe32_exports_mapped(
 	image_va: u32,
 	hdr_pa: usize,
 	out: &mut Vec<Candidate>,
-) {
+) -> bool {
 	let Some(hdr) = parse_pe32_header(ram, hdr_pa) else {
-		return;
+		return false;
 	};
 	let rva_to_pa = |rva: u32| -> Option<usize> {
 		let va = image_va.checked_add(rva)?;
@@ -1221,7 +1246,7 @@ fn collect_pe32_exports_mapped(
 		let pa = rva_to_pa(rva)?;
 		ram.get(pa).copied()
 	};
-	collect_pe32_exports(&hdr, image_va, rva_to_pa, read_byte, out);
+	collect_pe32_exports(&hdr, image_va, rva_to_pa, read_byte, out)
 }
 
 // -----------------------------------------------------------------------------------------
@@ -4761,5 +4786,25 @@ mod tests {
 		assert_eq!(&m.board.hw.ram[func_pa..func_pa + 3], &[0x55, 0x8B, 0xEC]);
 		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 1);
 		assert_eq!(&m.board.hw.ram[func_pa..func_pa + 3], &TRAP_BYTES);
+	}
+
+	#[test]
+	fn disables_and_disarms_on_nt6_vista_pe32() {
+		let mut m = new_test_machine();
+		setup_32bit_paged_machine(&mut m);
+		m.board.rust_replace.enabled = true;
+
+		let k32_base = 0x0020_0000usize;
+		let map = build_synthetic_pe32(&mut m.board.hw.ram, k32_base, k32_base as u32, "kernel32.dll", &["Sleep"]);
+		let opt = k32_base + 0x80 + 4 + 20;
+		// Stamp Vista NT 6.0 OS + subsystem versions.
+		m.board.hw.ram[opt + 40..opt + 42].copy_from_slice(&6u16.to_le_bytes());
+		m.board.hw.ram[opt + 48..opt + 50].copy_from_slice(&6u16.to_le_bytes());
+
+		let (_, sleep_pa) = map["Sleep"];
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), 0);
+		assert!(!m.board.rust_replace.enabled);
+		assert!(!m.board.rust_replace.has_active_patches());
+		assert_eq!(&m.board.hw.ram[sleep_pa..sleep_pa + 3], &[0x55, 0x8B, 0xEC]);
 	}
 }

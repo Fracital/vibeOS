@@ -448,6 +448,7 @@ const PAGES_ELI_GIFT_EXTENTS: ReadonlySet<string> = new Set([
 	'win95',
 	'winme',
 	'winnt31',
+	'winnt351',
 	'winxp-x64',
 	'vista',
 	'win2k',
@@ -1354,7 +1355,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 				source: 'remote',
 				label: 'winnt351.vext.br',
 				url: edgeExtentUrl('winnt351'),
-				size: 163577856,
+				size: 245661696,
 				async: true,
 				fixedChunkSize: 262144,
 				useParts: false,
@@ -2385,7 +2386,8 @@ export class VibeBoxStore {
 							norm.id === 'vibedos-win2k-smp' ||
 							norm.id === 'vibedos-win95' ||
 							norm.id === 'vibedos-winme' ||
-							norm.id === 'vibedos-winnt31') &&
+							norm.id === 'vibedos-winnt31' ||
+							norm.id === 'vibedos-winnt35') &&
 						(norm.storage.hda.url !== def.storage.hda.url || norm.storage.hda.size !== def.storage.hda.size)
 					) {
 						norm.storage.hda = { ...def.storage.hda };

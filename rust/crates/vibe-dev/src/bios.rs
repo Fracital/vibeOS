@@ -1728,15 +1728,17 @@ impl Bios {
 				return;
 			}
 			let high_end = low_ram;
-			let mut e = [(0u64, 0u64, 0u32); 7];
+			let mut e = [(0u64, 0u64, 0u32); 6];
 			e[0] = (0, 0x9FC00, 1);
 			e[1] = (0x9FC00, 1024, 2);
-			e[2] = (0xA0000, 0x5A000, 2);
+			// Omit the 0xA0000..0xFA000 VGA/option-ROM aperture, matching SeaBIOS.
+			// Windows NT 3.51 HAL merges contiguous non-RAM entries (0x9FC00..0x100000) into an
+			// exclusive Reserved descriptor, which blocks VGA.SYS from claiming 0xA0000..0xC0000.
 			// ACPI 2.0 RSDP (0xFA000) and tables (0xFA100..0x100000) live in ROM space.
 			// Expose this range as Type 3 (ACPI Reclaimable) so loaders such as Vista
 			// Loader 2.1.2 find ACPI Reclaim Memory without overlapping usable RAM.
-			e[3] = (0xFA000, 0x6000, 3);
-			let mut e_len = 4;
+			e[2] = (0xFA000, 0x6000, 3);
+			let mut e_len = 3;
 			if high_end > 0x100000 {
 				e[e_len] = (0x100000, high_end - 0x100000, 1);
 				e_len += 1;
@@ -3112,6 +3114,7 @@ mod tests {
 		let dst = 0x10000usize;
 		let mut cont = 0u32;
 		let mut seen_hole = false;
+		let mut seen_vga_reserved = false;
 		for _ in 0..16 {
 			m.cpu.gpr[AX] = 0xE820;
 			m.cpu.gpr[BX] = cont as u64;
@@ -3121,8 +3124,12 @@ mod tests {
 			m.board.bios.int15(&mut m.cpu, &mut m.board.hw);
 			let b = &m.board.hw.ram[dst..dst + 20];
 			let base = u64::from_le_bytes(b[0..8].try_into().unwrap());
+			let len = u64::from_le_bytes(b[8..16].try_into().unwrap());
 			if base == crate::ram::PCI_HOLE_START {
 				seen_hole = true;
+			}
+			if base < 0xC0000 && base + len > 0xA0000 {
+				seen_vga_reserved = true;
 			}
 			cont = m.cpu.gpr[BX] as u32;
 			if cont == 0 {
@@ -3130,5 +3137,6 @@ mod tests {
 			}
 		}
 		assert!(!seen_hole, "256 MiB E820 map must omit the 0xE000_0000 PCI hole");
+		assert!(!seen_vga_reserved, "E820 map must omit the 0xA0000..0xC0000 VGA aperture");
 	}
 }
