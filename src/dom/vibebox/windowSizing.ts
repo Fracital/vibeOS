@@ -773,6 +773,63 @@ export interface AspectLockedWindowBoundsParams {
 	minHeight?: number;
 }
 
+export interface FixedGuestWorkareaSnapInput {
+	dynamicGuestResize: boolean;
+	autoResizeGuest: boolean;
+	scaledMode: boolean;
+	seamlessMode: boolean;
+	fullscreen: boolean;
+	maximized: boolean;
+	userResizedWindow: boolean;
+	activelyResizing: boolean;
+	viewportWidth: number;
+	viewportHeight: number;
+	guestWidth: number;
+	guestHeight: number;
+}
+
+/**
+ * Returns true when a fixed-resolution guest VM window (such as ReactOS, Win 95/98/ME,
+ * NT 3.x, or WinCE) should snap its outer bounds back to the guest CRT aspect ratio after
+ * the host desktop workarea clamps one axis (for example 962x800 -> 962x724 leaving side
+ * pillarbox bars).
+ */
+export function shouldAutoSnapFixedGuestWindow(input: FixedGuestWorkareaSnapInput): boolean {
+	if (
+		input.dynamicGuestResize ||
+		!input.autoResizeGuest ||
+		input.scaledMode ||
+		input.seamlessMode ||
+		input.fullscreen ||
+		input.maximized ||
+		input.userResizedWindow ||
+		input.activelyResizing
+	) {
+		return false;
+	}
+	if (
+		!Number.isFinite(input.viewportWidth) ||
+		!Number.isFinite(input.viewportHeight) ||
+		input.viewportWidth <= 0 ||
+		input.viewportHeight <= 0 ||
+		!Number.isFinite(input.guestWidth) ||
+		!Number.isFinite(input.guestHeight) ||
+		input.guestWidth <= 0 ||
+		input.guestHeight <= 0
+	) {
+		return false;
+	}
+	const fit = computeGuestCanvasFit(
+		input.viewportWidth,
+		input.viewportHeight,
+		input.guestWidth,
+		input.guestHeight,
+		'fit'
+	);
+	return Math.abs(fit.cssWidth - Math.round(input.viewportWidth)) > 1 ||
+		Math.abs(fit.cssHeight - Math.round(input.viewportHeight)) > 1;
+}
+
 export interface AspectLockedWindowBounds {
 	outerWidth: number;
 	outerHeight: number;

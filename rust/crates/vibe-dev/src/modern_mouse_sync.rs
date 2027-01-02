@@ -75,7 +75,15 @@ const KNOWN_MODERN_SYNC_HINTS: &[KnownModernHint] = &[
 		pos_offset: 0x18,
 		clip_offset: Some(0x40),
 	},
-	// Tiny 7 x86 (win32k.sys): gpcur pair at 0x1EDD86C0, gptCursorAsync at +0x18, rcCursorClip at +0x50.
+	// Tiny 7 x86 (win32k.sys, live): gpcur pair at 0x1E1F46C0, gptCursorAsync at +0x18, rcCursorClip at +0x50.
+	KnownModernHint {
+		edition: ModernWindowsEdition::Win7,
+		pair_pa: 0x1E1F_46C0,
+		ptr_bytes: 4,
+		pos_offset: 0x18,
+		clip_offset: Some(0x50),
+	},
+	// Tiny 7 x86 (win32k.sys, legacy): gpcur pair at 0x1EDD86C0, gptCursorAsync at +0x18, rcCursorClip at +0x50.
 	KnownModernHint {
 		edition: ModernWindowsEdition::Win7,
 		pair_pa: 0x1EDD_86C0,

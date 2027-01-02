@@ -514,6 +514,7 @@ import {
 	guestSupportsDynamicResize,
 	resolveDockAwareWorkarea,
 	resolveGuestCanvasScaleMode,
+	shouldAutoSnapFixedGuestWindow,
 	shouldSyncOuterWindowOnGuestResize,
 } from './windowSizing';
 
@@ -3581,6 +3582,114 @@ export function launchVmRuntime(
 				wasInteractivelyResizing = active;
 			});
 			windowResizeClassObserver.observe(windowHandle.element, { attributes: true, attributeFilter: ['class'] });
+
+			let snappingWorkareaClamp = false;
+			const onWorkareaClamped = (): void => {
+				if (closed || snappingWorkareaClamp) return;
+				const winEl = windowHandle.element;
+				if (isWindowInteractivelyMovingOrResizing(winEl)) return;
+				// Host workarea clamping is not a user resize; keep lastObserved sizes in sync
+				// so the async ResizeObserver never flips userResizedWindow = true.
+				const vpW = viewport.clientWidth;
+				const vpH = viewport.clientHeight;
+				lastObservedVpW = vpW;
+				lastObservedVpH = vpH;
+				if (winEl.offsetWidth > 0 && winEl.offsetHeight > 0) {
+					lastObservedWinW = winEl.offsetWidth;
+					lastObservedWinH = winEl.offsetHeight;
+				}
+				const native = session.getNativeDisplaySize();
+				const guestSize =
+					native.isGraphical && !(native.width === 720 && native.height === 400)
+						? native
+						: initGuest;
+				if (
+					!shouldAutoSnapFixedGuestWindow({
+						dynamicGuestResize,
+						autoResizeGuest,
+						scaledMode,
+						seamlessMode,
+						fullscreen: fullscreenMode,
+						maximized: windowHandle.isMaximized(),
+						userResizedWindow,
+						activelyResizing: isWindowInteractivelyMovingOrResizing(winEl),
+						viewportWidth: vpW,
+						viewportHeight: vpH,
+						guestWidth: guestSize.width,
+						guestHeight: guestSize.height,
+					})
+				) {
+					return;
+				}
+				const { chromeW, chromeH } = measureWindowChrome();
+				const work = getDesktopWorkarea();
+				const clampedWork = {
+					left: work.left,
+					top: work.top,
+					width: Math.min(work.width, Math.max(1, winEl.offsetWidth > 0 ? winEl.offsetWidth : work.width)),
+					height: Math.min(work.height, Math.max(1, winEl.offsetHeight > 0 ? winEl.offsetHeight : work.height)),
+				};
+				const parsedLeft = Number.parseFloat(winEl.style.left);
+				const parsedTop = Number.parseFloat(winEl.style.top);
+				const curLeft = Number.isFinite(parsedLeft) ? parsedLeft : winEl.offsetLeft;
+				const curTop = Number.isFinite(parsedTop) ? parsedTop : winEl.offsetTop;
+				const locked = computeAspectLockedWindowBounds({
+					viewportWidth: vpW,
+					viewportHeight: vpH,
+					guestWidth: guestSize.width,
+					guestHeight: guestSize.height,
+					chromeWidth: chromeW,
+					chromeHeight: chromeH,
+					workarea: clampedWork,
+					currentLeft: curLeft,
+					currentTop: curTop,
+					minWidth: 420,
+					minHeight: 320,
+				});
+				if (!locked.changed) return;
+				// Re-center horizontally inside the previous box so side pillarbox removal stays balanced.
+				const recenteredLeft =
+					winEl.offsetWidth > locked.outerWidth
+						? Math.round(
+								Math.min(
+									work.left + Math.max(0, work.width - locked.outerWidth),
+									Math.max(work.left, curLeft + (winEl.offsetWidth - locked.outerWidth) / 2)
+								)
+							)
+						: locked.left;
+				snappingWorkareaClamp = true;
+				adjustingWindowSize = true;
+				try {
+					if (isVibeNativeHost()) {
+						windowHandle.setSize(locked.outerWidth, locked.outerHeight);
+					} else {
+						windowHandle.setBounds(recenteredLeft, locked.top, locked.outerWidth, locked.outerHeight);
+					}
+					lastObservedVpW = viewport.clientWidth;
+					lastObservedVpH = viewport.clientHeight;
+					if (winEl.offsetWidth > 0 && winEl.offsetHeight > 0) {
+						lastObservedWinW = winEl.offsetWidth;
+						lastObservedWinH = winEl.offsetHeight;
+					}
+				} finally {
+					snappingWorkareaClamp = false;
+				}
+				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
+				adjustWindowRaf = window.requestAnimationFrame(() => {
+					adjustWindowRaf = 0;
+					adjustingWindowSize = false;
+					if (!closed) {
+						lastObservedVpW = viewport.clientWidth;
+						lastObservedVpH = viewport.clientHeight;
+						if (winEl.offsetWidth > 0 && winEl.offsetHeight > 0) {
+							lastObservedWinW = winEl.offsetWidth;
+							lastObservedWinH = winEl.offsetHeight;
+						}
+						applyDisplayScale(true, viewport.clientWidth, viewport.clientHeight);
+					}
+				});
+			};
+			windowHandle.element.addEventListener('vibeos:workarea-clamped', onWorkareaClamped);
 
 			const isWindowFullyOccluded = (winEl: HTMLElement): boolean => {
 				const parent = winEl.parentElement;
@@ -7714,6 +7823,7 @@ export function launchVmRuntime(
 				mainWin.element.removeEventListener('pointerup', onChinPointerUp);
 				viewportResizeObserver.disconnect();
 				windowResizeClassObserver.disconnect();
+				windowHandle.element.removeEventListener('vibeos:workarea-clamped', onWorkareaClamped);
 				cursorStyleObserver.disconnect();
 				guestLayerObserver.disconnect();
 				perfOverlay.destroy();

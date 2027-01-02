@@ -260,3 +260,51 @@ test('suppressImmediately runs full objects + pairs passes on >16 MiB RAM when K
 	assert.equal(st.getPairAddress(), pairPa);
 	assert.deepEqual(shape, { resourceId: 32512, name: 'arrow', hidden: false, animated: false });
 });
+
+test('tryBlankSurfaceAt validates all chunks atomically and writes 0 bytes for a partially mapped surface', () => {
+	const ram = new Uint8Array(16 * 4096);
+	const pdPa = 0x1000;
+	const ptPa = 0x2000;
+	const curPa = 0x3000;
+	const curVa = 0xa0003000;
+	const partialPa = 0x4000;
+	// Place pvBits near the end of page 0 so cj=64 spans into page 1 (0xa0005000), which is NOT mapped.
+	const partialVa = 0xa0004fe0;
+	const surfPa = 0x6000;
+	const pairPa = 0x7000;
+
+	w32(ram, pdPa + ((curVa >>> 22) & 0x3ff) * 4, ptPa | 1);
+	w32(ram, ptPa + ((curVa >>> 12) & 0x3ff) * 4, curPa | 1);
+	w32(ram, ptPa + ((partialVa >>> 12) & 0x3ff) * 4, partialPa | 1);
+	// Intentionally leave 0xa0005000 unmapped.
+
+	const hbmColor = (5 << 16) | 0x0002;
+	w32(ram, curPa + 0x18, curVa);
+	w32(ram, curPa + 0x20, 32512);
+	w32(ram, curPa + 0x24, 0x0001c001);
+	w32(ram, curPa + 0x2c, 0);
+	w32(ram, curPa + 0x38, hbmColor);
+
+	ram.fill(0xaa, partialPa + 0xfe0, partialPa + 0x1000);
+
+	w32(ram, surfPa, hbmColor);
+	w32(ram, surfPa + 20, hbmColor);
+	w32(ram, surfPa + 32, 16);
+	w32(ram, surfPa + 36, 16);
+	w32(ram, surfPa + 40, 64);
+	w32(ram, surfPa + 44, partialVa);
+
+	w32(ram, pairPa, curVa);
+	w32(ram, pairPa + 4, curVa);
+	w32(ram, pairPa + 24, 320);
+	w32(ram, pairPa + 28, 240);
+
+	const st = new ModernGuestCursorState();
+	st.setHostDomCursorActive(true);
+	let shape = null;
+	for (let i = 0; i < 6; i++) shape = st.read(ram, { x: 320, y: 240 });
+	assert.equal(shape?.name, 'arrow');
+	assert.equal(st.isSuppressed(), false);
+	assert.equal(st.getBlankedChunkCount(), 0);
+	assert.ok(ram.subarray(partialPa + 0xfe0, partialPa + 0x1000).every((b) => b === 0xaa));
+});

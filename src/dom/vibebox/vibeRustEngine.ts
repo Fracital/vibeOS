@@ -19,7 +19,7 @@ import { RustCursor, hasVisibleCursorPixels } from './vibeRustCursor';
 import { alignGuestDisplaySize } from './seamlessMode';
 import { DEFAULT_WISP_RELAY, isVibeNativeHost, resolveEffectiveCpuCount, vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
-import { fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
+import { createThrottledSnapshotProgress, fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
 import { fetchPersistedSmallAsset } from './vmBootPrefetch';
 import { PRIORITY_BLOCKING } from './vmAssetScheduler';
 import { ensureVibeHotLoaded } from './core/vibeHot';
@@ -854,7 +854,23 @@ export class VibeRustSession implements VmSession {
 			return (await ready) as Extract<EngineWorkerEvent, { type: 'ready' }>;
 		});
 
-		const statePromise = fetchCachedSnapshotBytes(this.config.stateImageUrl!, abort.signal);
+		let snapshotSettled = false;
+		const emitSnapshotProgress = createThrottledSnapshotProgress(
+			(label, f) => {
+				if (gen === this.generation && !this.destroyed && !abort.signal.aborted && !snapshotSettled) {
+					progress(label, f);
+				}
+			},
+			0.05,
+			0.8
+		);
+		const statePromise = fetchCachedSnapshotBytes(
+			this.config.stateImageUrl!,
+			abort.signal,
+			emitSnapshotProgress
+		).finally(() => {
+			snapshotSettled = true;
+		});
 		const fdaPromise = loadRustDisk(this.config.storage.fda, 0x00, abort.signal, (l, f) => progress(l, 0.1 + f * 0.4));
 		const hdaPromise = loadRustDisk(this.config.storage.hda, 0x80, abort.signal, (l, f) => progress(l, 0.1 + f * 0.6));
 		const cdromPromise = loadRustDisk(this.config.storage.cdrom, 0xe0, abort.signal, () => {}).catch(() => null);

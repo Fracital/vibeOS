@@ -1026,6 +1026,53 @@ const RANGE_SNAPSHOT_CHUNK_BYTES = 8 * 1024 * 1024;
 const RANGE_SNAPSHOT_MAX_CONCURRENCY = 4;
 const RANGE_SNAPSHOT_RETRY_BACKOFF_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 const RANGE_SNAPSHOT_PREFETCH_MAX_BYTES = 64 * 1024 * 1024;
+const SNAPSHOT_PROGRESS_THROTTLE_MS = 250;
+
+export function formatSnapshotDownloadProgress(progress: ShardedSnapshotProgress): {
+	label: string;
+	fraction: number;
+} {
+	const total = Math.max(0, progress.totalBytes);
+	const loaded = Math.max(0, total > 0 ? Math.min(total, progress.loadedBytes) : progress.loadedBytes);
+	const fraction = total > 0 ? Math.max(0, Math.min(1, loaded / total)) : 0;
+	const loadedMb = Math.round(loaded / (1024 * 1024));
+	const totalMb = total > 0 ? Math.max(1, Math.round(total / (1024 * 1024))) : 0;
+	const label =
+		total > 0
+			? `Downloading snapshot (${Math.min(loadedMb, totalMb)} / ${totalMb} MB)...`
+			: `Downloading snapshot (${loadedMb} MB)...`;
+	return { label, fraction };
+}
+
+export function createThrottledSnapshotProgress(
+	emit: (label: string, fraction: number) => void,
+	baseFraction = 0.05,
+	spanFraction = 0.83,
+	minIntervalMs = SNAPSHOT_PROGRESS_THROTTLE_MS
+): (progress: ShardedSnapshotProgress) => void {
+	let lastEmitAt = -Infinity;
+	let lastLabel = '';
+	let lastChunksDone = -1;
+	return (progress: ShardedSnapshotProgress): void => {
+		const now =
+			typeof performance !== 'undefined' && typeof performance.now === 'function'
+				? performance.now()
+				: Date.now();
+		const isFirst = lastChunksDone === -1;
+		const isFinal = progress.chunksTotal > 0 && progress.chunksDone >= progress.chunksTotal;
+		if (!isFirst && !isFinal && now - lastEmitAt < minIntervalMs) {
+			return;
+		}
+		const { label, fraction } = formatSnapshotDownloadProgress(progress);
+		if (!isFirst && !isFinal && label === lastLabel && progress.chunksDone === lastChunksDone) {
+			return;
+		}
+		lastEmitAt = now;
+		lastLabel = label;
+		lastChunksDone = progress.chunksDone;
+		emit(label, Math.max(0, Math.min(0.95, baseFraction + fraction * spanFraction)));
+	};
+}
 
 function isCrossOriginVdsBrUrl(url: string): boolean {
 	try {
@@ -1145,10 +1192,13 @@ async function fetchRangeSnapshotBytes(
 	let cacheHeaders: Array<[string, string]> = [];
 	let lastFirstErr: unknown = null;
 
-	for (let attempt = 0; attempt <= RANGE_SNAPSHOT_RETRY_BACKOFF_MS.length; attempt++) {
+	let probeDone = entry.priority !== 'low';
+	for (let attempt = 0; attempt <= RANGE_SNAPSHOT_RETRY_BACKOFF_MS.length; ) {
 		if (signal?.aborted) return null;
+		const isProbe = !probeDone;
+		const reqRange = isProbe ? 'bytes=0-0' : `bytes=0-${firstRangeEnd}`;
 		try {
-			const res = await fetch(versionedUrl, makeFetchOpts(`bytes=0-${firstRangeEnd}`));
+			const res = await fetch(versionedUrl, makeFetchOpts(reqRange));
 			if (res.status === 404 || res.status === 410) {
 				await cancelResponseBodyQuietly(res);
 				snapshotMissingUntil.set(versionedUrl, Date.now() + MISSING_SNAPSHOT_TTL_MS);
@@ -1156,6 +1206,14 @@ async function fetchRangeSnapshotBytes(
 			}
 			if (res.status === 200) {
 				snapshotMissingUntil.delete(versionedUrl);
+				if (isProbe && entry.priority === 'low') {
+					const cl = Number(res.headers.get('Content-Length'));
+					if (Number.isFinite(cl) && cl > RANGE_SNAPSHOT_PREFETCH_MAX_BYTES) {
+						entry.skippedLowPriority = true;
+						await cancelResponseBodyQuietly(res);
+						return null;
+					}
+				}
 				const hdrs = copySnapshotCacheHeaders(res.headers);
 				const buf = await res.arrayBuffer();
 				await storeSnapshotBuffer(versionedUrl, cache, buf, hdrs);
@@ -1183,6 +1241,12 @@ async function fetchRangeSnapshotBytes(
 					entry.skippedLowPriority = true;
 					await cancelResponseBodyQuietly(res);
 					return null;
+				}
+				if (isProbe && parsed.total > 1) {
+					await cancelResponseBodyQuietly(res);
+					probeDone = true;
+					attempt = 0;
+					continue;
 				}
 				const hdrs = copySnapshotCacheHeaders(res.headers);
 				const bytes = new Uint8Array(await res.arrayBuffer());
@@ -1222,6 +1286,7 @@ async function fetchRangeSnapshotBytes(
 				throw err;
 			}
 		}
+		attempt++;
 	}
 
 	if (!chunk0 || !firstRange) {
@@ -2628,9 +2693,27 @@ export class VibeDosSession implements VmSession {
 					.catch(() => {});
 			};
 			abort.signal.addEventListener('abort', dropEarlyRunner, { once: true });
+			let snapshotSettled = !willRestoreState || !this.config.stateImageUrl;
+			const latestSnapshot: { progress: ShardedSnapshotProgress | null } = { progress: null };
+			const emitSnapshotProgress = createThrottledSnapshotProgress(
+				(label, frac) => {
+					if (sequence === this.generation && !this.destroyed && !abort.signal.aborted && !snapshotSettled) {
+						this.callbacks.onProgress?.(label, frac);
+					}
+				},
+				0.05,
+				0.83
+			);
 			const stateBytesPromise: Promise<ArrayBuffer | null> =
 				willRestoreState && this.config.stateImageUrl
-					? fetchCachedSnapshotBytes(this.config.stateImageUrl, abort.signal).catch(() => null)
+					? fetchCachedSnapshotBytes(this.config.stateImageUrl, abort.signal, (p) => {
+							latestSnapshot.progress = p;
+							emitSnapshotProgress(p);
+						})
+							.catch(() => null)
+							.finally(() => {
+								snapshotSettled = true;
+							})
 					: Promise.resolve(null);
 			// server-side precompiled guest code ships beside the state as <state>.aot.br
 			// (tooling/build-vm-aot.mjs). All current .aot.br blobs predate the rebaked .vds.br
@@ -2818,7 +2901,12 @@ export class VibeDosSession implements VmSession {
 			}
 
 			trace.mark('disks-ready');
-			this.callbacks.onProgress?.(`Starting ${displayName}...`, 0.88);
+			if (!snapshotSettled && latestSnapshot.progress) {
+				const { label, fraction } = formatSnapshotDownloadProgress(latestSnapshot.progress);
+				this.callbacks.onProgress?.(label, Math.max(0.05, Math.min(0.88, 0.05 + fraction * 0.83)));
+			} else {
+				this.callbacks.onProgress?.(`Starting ${displayName}...`, 0.88);
+			}
 			let { target, mounted } = await runnerPromise;
 			runnerSettled = true;
 
@@ -2923,6 +3011,14 @@ export class VibeDosSession implements VmSession {
 			let stateBytes: ArrayBuffer | null = null;
 			if (willRestoreState) {
 				try {
+					if (!snapshotSettled) {
+						if (latestSnapshot.progress) {
+							const { label, fraction } = formatSnapshotDownloadProgress(latestSnapshot.progress);
+							this.callbacks.onProgress?.(label, Math.max(0.05, Math.min(0.88, 0.05 + fraction * 0.83)));
+						} else {
+							this.callbacks.onProgress?.(`Downloading snapshot for ${displayName}...`, 0.05);
+						}
+					}
 					const buf = await stateBytesPromise;
 					trace.mark('state-bytes');
 					if (buf && buf.byteLength >= 4) {

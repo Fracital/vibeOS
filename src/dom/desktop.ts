@@ -580,15 +580,23 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(element.classList.contains('vo-maximized'))fillWorkarea(element);
 			else if(!preserveHtmlWindows || element.hasAttribute('data-gtk-surface') ||
 				element.dataset.appId === 'vibebox-runtime' ||
-				element.dataset.appId?.startsWith('native-') || element.querySelector('[data-native-port]'))
+				element.dataset.appId?.startsWith('native-') || element.querySelector('[data-native-port]')){
+				const prevW = readLayoutPx(element, 'width', element.offsetWidth);
+				const prevH = readLayoutPx(element, 'height', element.offsetHeight);
 				positionInsideDesktop(
 					element,
-					readLayoutPx(element, 'width', element.offsetWidth),
-					readLayoutPx(element, 'height', element.offsetHeight),
+					prevW,
+					prevH,
 					readLayoutPx(element, 'left', element.offsetLeft),
 					readLayoutPx(element, 'top', element.offsetTop),
 					true,
 				);
+				if(element.dataset.appId === 'vibebox-runtime' &&
+					(readLayoutPx(element, 'width', element.offsetWidth) !== prevW ||
+						readLayoutPx(element, 'height', element.offsetHeight) !== prevH)){
+					element.dispatchEvent(new Event('vibeos:workarea-clamped'));
+				}
+			}
 		}
 		if(changed){gtkWmLayoutChanged();wmHostChanged();}
 		schedulePanelOcclusion();
@@ -1559,6 +1567,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				if(width !== currentWidth)width = constrainWidth(width);
 				if(height !== currentHeight)height = constrainHeight(height);
 				positionInsideDesktop(element, width, height, left, top, true);
+				if(element.dataset.appId === 'vibebox-runtime' &&
+					(readLayoutPx(element, 'width', element.offsetWidth) < width ||
+						readLayoutPx(element, 'height', element.offsetHeight) < height)){
+					element.dispatchEvent(new Event('vibeos:workarea-clamped'));
+				}
 			},
 			moveBy(dx, dy) {
 				if(maximized || closed || isWindowInteractivelyMovingOrResizing(element))return;

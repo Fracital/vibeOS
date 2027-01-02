@@ -798,8 +798,7 @@ export class ModernGuestCursorState {
 		const isMonoMask = isMask && this.monoMaskHandles.has(h);
 		const doubleHeightMask = isMask && (isMonoMask || cy === cx * 2) && cy >= 16 && (cy & 1) === 0;
 		const half = cj >> 1;
-		let wroteAny = false;
-		let allMapped = true;
+		const plan: Array<{ pa: number; chunk: number; fillByte: number }> = [];
 		for (let off = 0; off < cj; ) {
 			const vaLo = (pvLo + off) >>> 0;
 			const vaHi = (pvHi + (vaLo < pvLo ? 1 : 0)) >>> 0;
@@ -809,21 +808,26 @@ export class ModernGuestCursorState {
 			if (doubleHeightMask && off < half && off + chunk > half) {
 				chunk = half - off;
 			}
-			if (pa >= 0 && pa + chunk <= ram.length) {
-				if (!this.blankedChunkPas.has(pa)) {
-					const fillByte = isMask ? (!doubleHeightMask || off < half ? 0xff : 0x00) : 0x00;
-					const original = ram.slice(pa, pa + chunk);
-					ram.fill(fillByte, pa, pa + chunk);
-					this.blankedChunks.push({ pa, original, fillByte });
-					this.blankedChunkPas.add(pa);
-					wroteAny = true;
-				}
-			} else {
-				allMapped = false;
+			if (pa < 0 || pa + chunk > ram.length) {
+				return false;
+			}
+			if (!this.blankedChunkPas.has(pa)) {
+				const fillByte = isMask ? (!doubleHeightMask || off < half ? 0xff : 0x00) : 0x00;
+				plan.push({ pa, chunk, fillByte });
 			}
 			off += chunk;
 		}
-		if (allMapped && (wroteAny || this.blankedChunks.length > 0)) {
+		let wroteAny = false;
+		for (const { pa, chunk, fillByte } of plan) {
+			if (!this.blankedChunkPas.has(pa)) {
+				const original = ram.slice(pa, pa + chunk);
+				ram.fill(fillByte, pa, pa + chunk);
+				this.blankedChunks.push({ pa, original, fillByte });
+				this.blankedChunkPas.add(pa);
+				wroteAny = true;
+			}
+		}
+		if (wroteAny || this.blankedChunks.length > 0) {
 			this.blankedHandles.add(h);
 		}
 		return wroteAny;

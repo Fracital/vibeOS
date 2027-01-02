@@ -79,6 +79,8 @@ const {
 	evictStaleSnapshotCacheEntries,
 	fetchCachedSnapshotBytes,
 	fetchShardedSnapshotBytes,
+	formatSnapshotDownloadProgress,
+	createThrottledSnapshotProgress,
 	isShardedSnapshotUrl,
 	parseVdsShardManifest,
 	prefetchSnapshot,
@@ -840,16 +842,16 @@ test('cross-origin .vds.br falls back to full body on 200 OK and tolerates Cache
 	}
 });
 
-test('cross-origin .vds.br skips >64 MiB speculative low-priority prefetch without setting missing TTL', async () => {
+test('cross-origin .vds.br skips >64 MiB speculative low-priority prefetch with 1-byte Range probe without setting missing TTL', async () => {
 	resetSnapshotCacheStateForTest();
 	const prevCaches = globalThis.caches;
 	const prevFetch = globalThis.fetch;
 
-	const CHUNK = 8 * 1024 * 1024;
 	const HUGE_TOTAL = 269 * 1024 * 1024;
 	const targetUrl = 'https://pages.eli.gift/vibedos/states/huge-prefetch.vds.br';
 	const versionedUrl = `${targetUrl}?h=deadbeef0000`;
 	const cache = createMockCache();
+	const rangesSeen = [];
 	let requests = 0;
 	let bodyCancelled = false;
 
@@ -868,8 +870,10 @@ test('cross-origin .vds.br skips >64 MiB speculative low-priority prefetch witho
 		}
 		if (u === versionedUrl) {
 			requests++;
+			rangesSeen.push(new Headers(init?.headers).get('Range'));
 			if (requests === 1) {
 				assert.equal(init?.priority, 'low');
+				assert.equal(new Headers(init?.headers).get('Range'), 'bytes=0-0');
 				const stream = new ReadableStream({
 					cancel() {
 						bodyCancelled = true;
@@ -878,7 +882,7 @@ test('cross-origin .vds.br skips >64 MiB speculative low-priority prefetch witho
 				return new Response(stream, {
 					status: 206,
 					headers: {
-						'Content-Range': `bytes 0-${CHUNK - 1}/${HUGE_TOTAL}`,
+						'Content-Range': `bytes 0-0/${HUGE_TOTAL}`,
 					},
 				});
 			}
@@ -893,6 +897,7 @@ test('cross-origin .vds.br skips >64 MiB speculative low-priority prefetch witho
 		prefetchSnapshot(targetUrl);
 		await new Promise((r) => setTimeout(r, 30));
 		assert.equal(requests, 1);
+		assert.deepEqual(rangesSeen, ['bytes=0-0']);
 		assert.equal(bodyCancelled, true);
 		assert.equal(cache.entries.has(versionedUrl), false);
 
@@ -905,6 +910,93 @@ test('cross-origin .vds.br skips >64 MiB speculative low-priority prefetch witho
 		globalThis.fetch = prevFetch;
 		resetSnapshotCacheStateForTest();
 	}
+});
+
+test('cross-origin .vds.br low-priority prefetch probes bytes=0-0 then fetches full <=64 MiB snapshot cleanly', async () => {
+	resetSnapshotCacheStateForTest();
+	const prevCaches = globalThis.caches;
+	const prevFetch = globalThis.fetch;
+
+	const TOTAL = 16;
+	const payload = new Uint8Array(TOTAL);
+	payload.set([0x56, 0x44, 0x53, 0x31]);
+	payload[TOTAL - 1] = 0x5a;
+	const targetUrl = 'https://pages.eli.gift/vibedos/states/small-prefetch.vds.br';
+	const versionedUrl = `${targetUrl}?h=cafebabe1234`;
+	const cache = createMockCache();
+	const rangesSeen = [];
+
+	globalThis.caches = {
+		async open() {
+			return cache;
+		},
+		async delete() {
+			return true;
+		},
+	};
+	globalThis.fetch = async (url, init) => {
+		const u = String(url);
+		if (u.endsWith('/vibedos-states/manifest.json')) {
+			return new Response(JSON.stringify({ [targetUrl]: 'cafebabe1234' }), { status: 200 });
+		}
+		if (u === versionedUrl) {
+			const rangeHdr = new Headers(init?.headers).get('Range');
+			rangesSeen.push(rangeHdr);
+			assert.equal(init?.priority, 'low');
+			if (rangeHdr === 'bytes=0-0') {
+				return new Response(payload.subarray(0, 1), {
+					status: 206,
+					headers: { 'Content-Range': `bytes 0-0/${TOTAL}` },
+				});
+			}
+			return new Response(payload, {
+				status: 206,
+				headers: { 'Content-Range': `bytes 0-${TOTAL - 1}/${TOTAL}` },
+			});
+		}
+		return new Response(null, { status: 404 });
+	};
+
+	try {
+		prefetchSnapshot(targetUrl);
+		const buf = await fetchCachedSnapshotBytes(targetUrl);
+		assert.ok(buf);
+		assert.deepEqual(Array.from(new Uint8Array(buf)), Array.from(payload));
+		assert.deepEqual(rangesSeen, ['bytes=0-0', `bytes=0-${8 * 1024 * 1024 - 1}`]);
+		assert.equal(cache.entries.has(versionedUrl), true);
+	} finally {
+		globalThis.caches = prevCaches;
+		globalThis.fetch = prevFetch;
+		resetSnapshotCacheStateForTest();
+	}
+});
+
+test('formatSnapshotDownloadProgress and createThrottledSnapshotProgress format MB and throttle updates', () => {
+	const mib = 1024 * 1024;
+	assert.deepEqual(
+		formatSnapshotDownloadProgress({
+			url: 'https://pages.eli.gift/vibedos/states/tiny11.vds.br',
+			loadedBytes: 24 * mib,
+			totalBytes: 495 * mib,
+			chunksDone: 3,
+			chunksTotal: 62,
+		}),
+		{ label: 'Downloading snapshot (24 / 495 MB)...', fraction: 24 / 495 }
+	);
+
+	const emitted = [];
+	const report = createThrottledSnapshotProgress(
+		(label, fraction) => emitted.push({ label, fraction }),
+		0.05,
+		0.83,
+		60_000
+	);
+	report({ url: 'u', loadedBytes: 8 * mib, totalBytes: 495 * mib, chunksDone: 1, chunksTotal: 62 });
+	report({ url: 'u', loadedBytes: 16 * mib, totalBytes: 495 * mib, chunksDone: 2, chunksTotal: 62 });
+	report({ url: 'u', loadedBytes: 495 * mib, totalBytes: 495 * mib, chunksDone: 62, chunksTotal: 62 });
+	assert.equal(emitted.length, 2);
+	assert.equal(emitted[0].label, 'Downloading snapshot (8 / 495 MB)...');
+	assert.equal(emitted[1].label, 'Downloading snapshot (495 / 495 MB)...');
 });
 
 test('cross-origin .vds.br records missing TTL on 404/410 and aborts chunk workers cleanly on caller AbortSignal', async () => {

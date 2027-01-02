@@ -18,6 +18,7 @@ import {
 	guestSupportsDynamicResize,
 	resolveDockAwareWorkarea,
 	resolveGuestCanvasScaleMode,
+	shouldAutoSnapFixedGuestWindow,
 	shouldSyncOuterWindowOnGuestResize,
 } from './windowSizing.ts';
 
@@ -852,4 +853,115 @@ test('computeAspectLockedWindowBounds never grows wince211 height (+21px) or sna
 	});
 	assert.equal(wince100Shrink.viewportWidth, 418);
 	assert.equal(wince100Shrink.viewportHeight, 240);
+});
+
+test('shouldAutoSnapFixedGuestWindow eliminates ReactOS 962x724 side pillarbox bars after workarea clamp', async () => {
+	// Native ReactOS (1024x768, 4:3) computed against transient 1280x800 (top=0, bottom=0) yields 962x800.
+	const transient = computeClampedWindowBounds({
+		guestWidth: 1024,
+		guestHeight: 768,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea: { left: 0, top: 0, width: 1280, height: 800 },
+		margin: 0,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(transient.outerWidth, 962);
+	assert.equal(transient.outerHeight, 800);
+
+	// desktop.ts clamps height to 724 (top=27, bottom=49) while keeping width 962 -> inner vp 960x644 (51px side bars).
+	assert.equal(
+		shouldAutoSnapFixedGuestWindow({
+			dynamicGuestResize: guestSupportsDynamicResize('reactos', 'vibedos-reactos'),
+			autoResizeGuest: true,
+			scaledMode: false,
+			seamlessMode: false,
+			fullscreen: false,
+			maximized: false,
+			userResizedWindow: false,
+			activelyResizing: false,
+			viewportWidth: 960,
+			viewportHeight: 644,
+			guestWidth: 1024,
+			guestHeight: 768,
+		}),
+		true
+	);
+
+	const snapped = computeAspectLockedWindowBounds({
+		viewportWidth: 960,
+		viewportHeight: 644,
+		guestWidth: 1024,
+		guestHeight: 768,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea: { left: 0, top: 27, width: 962, height: 724 },
+		currentLeft: 181,
+		currentTop: 27,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(snapped.changed, true);
+	assert.equal(snapped.viewportWidth, 859);
+	assert.equal(snapped.viewportHeight, 644);
+	assert.equal(snapped.outerWidth, 861);
+	assert.equal(snapped.outerHeight, 724);
+
+	// Once snapped to 859x644, no redundant snap triggers.
+	assert.equal(
+		shouldAutoSnapFixedGuestWindow({
+			dynamicGuestResize: false,
+			autoResizeGuest: true,
+			scaledMode: false,
+			seamlessMode: false,
+			fullscreen: false,
+			maximized: false,
+			userResizedWindow: false,
+			activelyResizing: false,
+			viewportWidth: 859,
+			viewportHeight: 644,
+			guestWidth: 1024,
+			guestHeight: 768,
+		}),
+		false
+	);
+
+	// Dynamic guests, user-resized, maximized, fullscreen, seamless, and active drags must not auto-snap.
+	for (const override of [
+		{ dynamicGuestResize: true },
+		{ autoResizeGuest: false },
+		{ scaledMode: true },
+		{ seamlessMode: true },
+		{ fullscreen: true },
+		{ maximized: true },
+		{ userResizedWindow: true },
+		{ activelyResizing: true },
+	]) {
+		assert.equal(
+			shouldAutoSnapFixedGuestWindow({
+				dynamicGuestResize: false,
+				autoResizeGuest: true,
+				scaledMode: false,
+				seamlessMode: false,
+				fullscreen: false,
+				maximized: false,
+				userResizedWindow: false,
+				activelyResizing: false,
+				viewportWidth: 960,
+				viewportHeight: 644,
+				guestWidth: 1024,
+				guestHeight: 768,
+				...override,
+			}),
+			false
+		);
+	}
+
+	const { readFileSync } = await import('node:fs');
+	const desktopSrc = readFileSync(new URL('../desktop.ts', import.meta.url), 'utf8');
+	const runtimeSrc = readFileSync(new URL('./runtime.ts', import.meta.url), 'utf8');
+	assert.match(desktopSrc, /vibeos:workarea-clamped/);
+	assert.match(runtimeSrc, /addEventListener\('vibeos:workarea-clamped', onWorkareaClamped\)/);
+	assert.match(runtimeSrc, /removeEventListener\('vibeos:workarea-clamped', onWorkareaClamped\)/);
 });

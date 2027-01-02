@@ -833,7 +833,8 @@ fn advance_slice_end<M: CursorMem + ?Sized>(ram: &M, start: usize, end_limit: us
 const KNOWN_PAIR_ADDRESSES: &[usize] = &[
 	0x0E8D_1D80, // TinyVista (clean)
 	0x0EA4_4D80, // TinyVista (legacy)
-	0x1EDD_86C0, // Tiny 7
+	0x1E1F_46C0, // Tiny 7 (live)
+	0x1EDD_86C0, // Tiny 7 (legacy)
 	0x01D9_647C, // Tiny 10
 	0x0D09_FE40, // Tiny 11 (resnapped)
 	0x0199_DE40, // Tiny 11 (legacy)
@@ -1527,28 +1528,29 @@ fn find_parent_32<M: CursorMem + ?Sized>(ram: &M, num_pages: usize, entry_idx: u
 	out
 }
 
-fn find_session_page_root<M: CursorMem + ?Sized>(ram: &M, is64: bool, va_lo: u32, va_hi: u32, pa: usize) -> Option<PageRoot> {
+fn find_session_page_roots<M: CursorMem + ?Sized>(ram: &M, is64: bool, va_lo: u32, va_hi: u32, pa: usize) -> Vec<PageRoot> {
+	let mut roots = Vec::new();
 	let num_pages = ram.byte_len() >> 12;
 	if num_pages == 0 || pa >= ram.byte_len() {
-		return None;
+		return roots;
 	}
 	let target_page = pa & !0xFFF;
 	if !is64 {
 		let pts_pae = find_parent_64(ram, num_pages, ((va_lo >> 12) & 0x1FF) as usize, &[target_page], true);
 		if !pts_pae.is_empty() {
 			let pds_pae = find_parent_64(ram, num_pages, ((va_lo >> 21) & 0x1FF) as usize, &pts_pae, false);
-			if let Some(&root_pa) = pds_pae.first() {
-				return Some(PageRoot { mode: PageMode::Pae, root_pa, quad: va_lo >> 30 });
+			for root_pa in pds_pae {
+				roots.push(PageRoot { mode: PageMode::Pae, root_pa, quad: va_lo >> 30 });
 			}
 		}
 		let pts32 = find_parent_32(ram, num_pages, ((va_lo >> 12) & 0x3FF) as usize, &[target_page], true);
 		if !pts32.is_empty() {
 			let pds32 = find_parent_32(ram, num_pages, ((va_lo >> 22) & 0x3FF) as usize, &pts32, false);
-			if let Some(&root_pa) = pds32.first() {
-				return Some(PageRoot { mode: PageMode::P32, root_pa, quad: 0 });
+			for root_pa in pds32 {
+				roots.push(PageRoot { mode: PageMode::P32, root_pa, quad: 0 });
 			}
 		}
-		return None;
+		return roots;
 	}
 
 	let pts = find_parent_64(ram, num_pages, ((va_lo >> 12) & 0x1FF) as usize, &[target_page], true);
@@ -1582,15 +1584,85 @@ fn find_session_page_root<M: CursorMem + ?Sized>(ram: &M, is64: bool, va_lo: u32
 		found
 	};
 	if pds.is_empty() {
-		return None;
+		return roots;
 	}
 	let pdpt_idx = ((((va_lo >> 30) & 3) | ((va_hi & 0x7F) << 2)) & 0x1FF) as usize;
 	let pdpts = find_parent_64(ram, num_pages, pdpt_idx, &pds, false);
 	if pdpts.is_empty() {
-		return None;
+		return roots;
 	}
 	let pml4s = find_parent_64(ram, num_pages, ((va_hi >> 7) & 0x1FF) as usize, &pdpts, false);
-	pml4s.first().map(|&root_pa| PageRoot { mode: PageMode::X64, root_pa, quad: 0 })
+	for root_pa in pml4s {
+		roots.push(PageRoot { mode: PageMode::X64, root_pa, quad: 0 });
+	}
+	roots
+}
+
+/// Checks whether an inline `BMOBJ`/`SURFACE` at `bmobj_pa` belongs to the session page root `root`.
+/// On NT 6.x / XP x64 win32k, cursor `SURFACE` headers and their pixel buffers share a single
+/// paged-pool allocation (`pvBits = bmobj_va + sizeof(SURFACE)`, e.g. `0xA0` on Vista/Win7 x86).
+/// Returns `Some(true)` when `pvBits - delta` translates back to `bmobj_pa`, `Some(false)` when
+/// an inline surface maps elsewhere (foreign session or stale PD), and `None` for non-inline
+/// bitmaps (page-aligned `delta == 0` or `delta > 0x300`).
+#[inline]
+fn surface_inline_self_ok<M: CursorMem + ?Sized>(
+	ram: &M,
+	root: PageRoot,
+	bmobj_pa: usize,
+	pv_lo: u32,
+	pv_hi: u32,
+) -> Option<bool> {
+	let delta = pv_lo.wrapping_sub(bmobj_pa as u32) & 0xFFF;
+	if !(1..=0x300).contains(&delta) {
+		return None;
+	}
+	let (self_lo, borrow) = pv_lo.overflowing_sub(delta);
+	let self_hi = pv_hi.wrapping_sub(borrow as u32);
+	Some(translate_session_va(ram, root, self_lo, self_hi) == Some(bmobj_pa))
+}
+
+fn all_surface_chunks_mapped<M: CursorMem + ?Sized>(
+	ram: &M,
+	root: PageRoot,
+	pv_lo: u32,
+	pv_hi: u32,
+	cj: u32,
+) -> bool {
+	let mut off = 0u32;
+	while off < cj {
+		let (va_lo, carry) = pv_lo.overflowing_add(off);
+		let va_hi = pv_hi.wrapping_add(carry as u32);
+		let page_rem = 0x1000 - (va_lo & 0xFFF);
+		let chunk = (cj - off).min(page_rem);
+		let Some(pa) = translate_session_va(ram, root, va_lo, va_hi) else {
+			return false;
+		};
+		if !pa.checked_add(chunk as usize).is_some_and(|e| e <= ram.byte_len()) {
+			return false;
+		}
+		off += chunk;
+	}
+	true
+}
+
+fn read_surface_pv_bits<M: CursorMem + ?Sized>(
+	ram: &M,
+	i: usize,
+	is64: bool,
+	cy: u32,
+	cj: u32,
+) -> (u32, u32) {
+	let sizl_off = if is64 { 14 } else { 8 };
+	let mut pv_lo = if is64 { ram.r32(i + sizl_off + 4) } else { ram.r32(i + sizl_off + 3) };
+	let mut pv_hi = if is64 { ram.r32(i + sizl_off + 5) } else { 0 };
+	if pv_lo == 0 && pv_hi == 0 {
+		let ldelta = if is64 { ram.r32(i + sizl_off + 8) as i32 } else { ram.r32(i + sizl_off + 5) as i32 };
+		if ldelta > 0 && (ldelta as u32).saturating_mul(cy) == cj {
+			pv_lo = if is64 { ram.r32(i + sizl_off + 6) } else { ram.r32(i + sizl_off + 4) };
+			pv_hi = if is64 { ram.r32(i + sizl_off + 7) } else { 0 };
+		}
+	}
+	(pv_lo, pv_hi)
 }
 
 fn translate_session_va<M: CursorMem + ?Sized>(ram: &M, root: PageRoot, va_lo: u32, va_hi: u32) -> Option<usize> {
@@ -2390,35 +2462,171 @@ impl ModernCursorSuppressor {
 		collected
 	}
 
+	fn is_valid_cursor_at<M: CursorMem + ?Sized>(&self, ram: &M, root: PageRoot, log_lo: u32, log_hi: u32) -> bool {
+		if log_lo == 0 && log_hi == 0 {
+			return false;
+		}
+		let Some(cur_pa) = translate_session_va(ram, root, log_lo, log_hi) else {
+			return false;
+		};
+		if (cur_pa & 3) != 0 || (cur_pa & 0xFFF) > 0xF70 || cur_pa + 0x90 > ram.byte_len() {
+			return false;
+		}
+		let base = cur_pa >> 2;
+		if self.ptr_bytes == 8 {
+			if ram.r32(base + 12) == log_lo && ram.r32(base + 13) == log_hi {
+				return true;
+			}
+			if self.winxp_x64_layout || (base >= 3 && ram.r32(base - 3) == POOL_TAG_USCU) {
+				let str_hi = ram.r32(base + 13);
+				let rt_word = ram.r32(base + 14);
+				return str_hi == 0 && (rt_word >> 16) == RT_CURSOR && (rt_word & 0xFFFF) >= 0xC000;
+			}
+			return false;
+		}
+		if ram.r32(base + 6) == log_lo {
+			return true;
+		}
+		let rt_word = ram.r32(base + 7);
+		(self.win7_layout || (base >= 1 && ram.r32(base - 1) == POOL_TAG_USCU))
+			&& (rt_word >> 16) == RT_CURSOR
+			&& (rt_word & 0xFFFF) >= 0xC000
+	}
+
+	fn collect_bmobj_probes<M: CursorMem + ?Sized>(
+		&self,
+		ram: &M,
+		handles: &HashSet<u32>,
+		max_probes: usize,
+	) -> Vec<(usize, u32, u32, u32)> {
+		let mut probes = Vec::new();
+		if handles.is_empty() || max_probes == 0 {
+			return probes;
+		}
+		let is64 = self.ptr_bytes == 8;
+		let h2_off = if is64 { 8 } else { 5 };
+		let sizl_off = if is64 { 14 } else { 8 };
+		let words = (ram.byte_len() >> 2).saturating_sub(32);
+		let mut i = 0usize;
+		while i < words && probes.len() < max_probes {
+			let byte_off = i * 4;
+			if (byte_off & 0xFFF) == 0 && byte_off + 4096 <= ram.byte_len() {
+				let cur_page = byte_off >> 12;
+				let next_page = ram.next_candidate_page(cur_page);
+				if next_page > cur_page {
+					i = (next_page << 10).min(words);
+					continue;
+				}
+				if ram.page_ro(byte_off).is_none_or(is_all_zero) {
+					i += 1024;
+					continue;
+				}
+			}
+			let page_end = (((byte_off & !0xFFF) + 4096) >> 2).min(words);
+			while i < page_end && probes.len() < max_probes {
+				let h = ram.r32(i);
+				if h != 0 && ((h >> 16) & 0x7F) == GDI_TYPE_BITMAP && handles.contains(&h) && ram.r32(i + h2_off) == h {
+					let cx = ram.r32(i + sizl_off);
+					let cy = ram.r32(i + sizl_off + 1);
+					let cj = ram.r32(i + sizl_off + 2);
+					if (8..=256).contains(&cx) && (8..=512).contains(&cy) && (32..=262_144).contains(&cj) {
+						let (pv_lo, pv_hi) = read_surface_pv_bits(ram, i, is64, cy, cj);
+						if pv_lo != 0 || pv_hi != 0 {
+							probes.push((i * 4, pv_lo, pv_hi, cj));
+						}
+					}
+				}
+				i += 1;
+			}
+		}
+		probes
+	}
+
+	fn select_best_page_root<M: CursorMem + ?Sized>(
+		&self,
+		ram: &M,
+		candidates: &[PageRoot],
+		log_lo: u32,
+		log_hi: u32,
+		probe_handles: &HashSet<u32>,
+	) -> Option<PageRoot> {
+		if candidates.is_empty() {
+			return None;
+		}
+		// Only scan RAM for BMOBJ probes when we need to disambiguate multiple candidates.
+		if candidates.len() == 1 {
+			return Some(candidates[0]);
+		}
+		let probes = self.collect_bmobj_probes(ram, probe_handles, 64);
+		let mut best: Option<((bool, usize, usize, usize), PageRoot)> = None;
+		let mut saw_inline_probe = false;
+		for &cand in candidates {
+			let cur_ok = self.is_valid_cursor_at(ram, cand, log_lo, log_hi);
+			let mut inline_all_ok = 0usize;
+			let mut inline_self_ok = 0usize;
+			let mut non_inline_all_ok = 0usize;
+			for &(bpa, pv_lo, pv_hi, cj) in &probes {
+				match surface_inline_self_ok(ram, cand, bpa, pv_lo, pv_hi) {
+					Some(true) => {
+						saw_inline_probe = true;
+						inline_self_ok += 1;
+						if all_surface_chunks_mapped(ram, cand, pv_lo, pv_hi, cj) {
+							inline_all_ok += 1;
+						}
+					}
+					Some(false) => {
+						saw_inline_probe = true;
+					}
+					None => {
+						if all_surface_chunks_mapped(ram, cand, pv_lo, pv_hi, cj) {
+							non_inline_all_ok += 1;
+						}
+					}
+				}
+			}
+			let score = (cur_ok, inline_all_ok, inline_self_ok, non_inline_all_ok);
+			if best.is_none_or(|(bscore, _)| score > bscore) {
+				best = Some((score, cand));
+			}
+		}
+		let ((cur_ok, inline_all_ok, inline_self_ok, non_inline_all_ok), chosen) = best?;
+		// Refuse to blank surfaces under a PD that fails validation against every discovered inline BMOBJ.
+		if saw_inline_probe && inline_self_ok == 0 && non_inline_all_ok == 0 && !cur_ok {
+			return None;
+		}
+		if saw_inline_probe && inline_all_ok == 0 && inline_self_ok == 0 && non_inline_all_ok == 0 {
+			return None;
+		}
+		Some(chosen)
+	}
+
 	fn init_suppression<M: CursorMem + ?Sized>(&mut self, ram: &M, log_lo: u32, log_hi: u32) {
 		let is64 = self.ptr_bytes == 8;
 		self.win7_layout = self.cursor_records.iter().any(|r| r.win7);
 		self.winxp_x64_layout = self.cursor_records.iter().any(|r| r.winxp_x64);
-		let mut anchor: Option<(u32, u32, usize)> = None;
+		let mut anchors: Vec<(u32, u32, usize)> = Vec::new();
 		for rec in &self.cursor_records {
 			if rec.va_lo != 0 {
 				if rec.va_lo == log_lo && (!is64 || rec.va_hi == log_hi) {
-					anchor = Some((rec.va_lo, rec.va_hi, rec.pa));
-					break;
+					anchors.push((rec.va_lo, rec.va_hi, rec.pa));
 				}
 			} else if (log_lo >= 0x8000_0000 || (is64 && log_hi >= 0xFFFF_8000)) && (rec.pa & 0xFFF) == (log_lo as usize & 0xFFF) {
 				if let Some(Some(obj)) = self.by_va.get(&((((if is64 { log_hi } else { 0 }) as u64) << 32) | (log_lo as u64))) {
 					if obj.id == rec.id {
-						anchor = Some((log_lo, if is64 { log_hi } else { 0 }, rec.pa));
-						break;
+						anchors.push((log_lo, if is64 { log_hi } else { 0 }, rec.pa));
 					}
 				}
 			}
 		}
-		if anchor.is_none() {
+		if anchors.is_empty() {
 			for rec in &self.cursor_records {
 				if rec.va_lo != 0 {
-					anchor = Some((rec.va_lo, rec.va_hi, rec.pa));
+					anchors.push((rec.va_lo, rec.va_hi, rec.pa));
 					break;
 				}
 			}
 		}
-		if anchor.is_none() {
+		if anchors.is_empty() {
 			for (&va, obj_opt) in &self.by_va {
 				let Some(obj) = obj_opt else { continue };
 				let va_lo = va as u32;
@@ -2429,16 +2637,44 @@ impl ModernCursorSuppressor {
 						&& r.id == obj.id
 						&& (r.pa & 0xFFF) == (va_lo as usize & 0xFFF)
 				}) {
-					anchor = Some((va_lo, va_hi, m.pa));
+					anchors.push((va_lo, va_hi, m.pa));
 					break;
 				}
 			}
 		}
-		let Some((ava_lo, ava_hi, apa)) = anchor else {
+		if anchors.is_empty() {
 			self.suppress_phase = SuppressPhase::Failed;
 			return;
-		};
-		let Some(root) = find_session_page_root(ram, is64, ava_lo, ava_hi, apa) else {
+		}
+		let mut seen_roots: HashSet<(u8, usize, u32)> = HashSet::new();
+		let mut candidates: Vec<PageRoot> = Vec::new();
+		for (ava_lo, ava_hi, apa) in anchors {
+			for root in find_session_page_roots(ram, is64, ava_lo, ava_hi, apa) {
+				let key = (
+					match root.mode {
+						PageMode::P32 => 0,
+						PageMode::Pae => 1,
+						PageMode::X64 => 2,
+					},
+					root.root_pa,
+					root.quad,
+				);
+				if seen_roots.insert(key) {
+					candidates.push(root);
+				}
+			}
+		}
+		let mut probe_handles = HashSet::new();
+		for rec in &self.cursor_records {
+			if !rec.acon {
+				for h in [rec.hbm_mask, rec.hbm_color, rec.hbm_alpha, rec.hbm_user_alpha] {
+					if is_bitmap_handle(h) {
+						probe_handles.insert(h);
+					}
+				}
+			}
+		}
+		let Some(root) = self.select_best_page_root(ram, &candidates, log_lo, log_hi, &probe_handles) else {
 			self.suppress_phase = SuppressPhase::Failed;
 			return;
 		};
@@ -2489,20 +2725,14 @@ impl ModernCursorSuppressor {
 		if !(8..=256).contains(&cx) || !(8..=512).contains(&cy) || !(32..=262_144).contains(&cj) {
 			return false;
 		}
-		self.surface_pas.insert(h, i * 4);
-		if self.blanked_handles.contains(&h) {
+		let (pv_lo, pv_hi) = read_surface_pv_bits(ram, i, is64, cy, cj);
+		if pv_lo == 0 && pv_hi == 0 {
 			return false;
 		}
-		let mut pv_lo = if is64 { ram.r32(i + sizl_off + 4) } else { ram.r32(i + sizl_off + 3) };
-		let mut pv_hi = if is64 { ram.r32(i + sizl_off + 5) } else { 0 };
-		if pv_lo == 0 && pv_hi == 0 {
-			let ldelta = if is64 { ram.r32(i + sizl_off + 8) as i32 } else { ram.r32(i + sizl_off + 5) as i32 };
-			if ldelta > 0 && (ldelta as u32).saturating_mul(cy) == cj {
-				pv_lo = if is64 { ram.r32(i + sizl_off + 6) } else { ram.r32(i + sizl_off + 4) };
-				pv_hi = if is64 { ram.r32(i + sizl_off + 7) } else { 0 };
-			}
-		}
-		if pv_lo == 0 && pv_hi == 0 {
+		let bmobj_pa = i * 4;
+		// Reject inline BMOBJs belonging to a different Windows session (whose pvBits VA
+		// under `root` points into unrelated live win32k paged pool instead of `bmobj_pa`).
+		if surface_inline_self_ok(ram, root, bmobj_pa, pv_lo, pv_hi) == Some(false) {
 			return false;
 		}
 		let is_mono_mask = is_mask && self.mono_mask_handles.contains(&h);
@@ -2513,10 +2743,8 @@ impl ModernCursorSuppressor {
 		} else {
 			ram.r32(i + sizl_off + 5) as i32
 		};
-		let save_full = !self.saved_surfaces.contains_key(&h) && cj <= 262_144;
-		let mut saved_bytes = if save_full { Vec::with_capacity(cj as usize) } else { Vec::new() };
-		let mut wrote_any = false;
-		let mut all_mapped = true;
+		// Part A: atomically translate and validate ALL 0..cj chunks before writing a single byte.
+		let mut plan: Vec<(usize, usize, u8)> = Vec::new();
 		let mut off = 0u32;
 		while off < cj {
 			let (va_lo, carry) = pv_lo.overflowing_add(off);
@@ -2526,41 +2754,50 @@ impl ModernCursorSuppressor {
 			if double_height_mask && off < half && off + chunk > half {
 				chunk = half - off;
 			}
-			if let Some(pa) = translate_session_va(ram, root, va_lo, va_hi) {
-				let clen = chunk as usize;
-				if pa.checked_add(clen).is_some_and(|e| e <= ram.byte_len()) {
-					if save_full {
-						let old = saved_bytes.len();
-						saved_bytes.resize(old + clen, 0);
-						if !ram.read_bytes(pa, &mut saved_bytes[old..]) {
-							saved_bytes.truncate(old);
-							all_mapped = false;
-						}
-					}
-					if !self.blanked_chunk_pas.contains(&pa) {
-						let fill_byte = if is_mask {
-							if !double_height_mask || off < half { 0xFF } else { 0x00 }
-						} else {
-							0x00
-						};
-						let mut original = vec![0u8; clen];
-						if ram.read_bytes(pa, &mut original) && ram.fill_bytes(pa, clen, fill_byte) {
-							self.blanked_chunks.push(BlankedChunk { pa, original, fill_byte });
-							self.blanked_chunk_pas.insert(pa);
-							wrote_any = true;
-						} else {
-							all_mapped = false;
-						}
-					}
-				} else {
-					all_mapped = false;
-				}
-			} else {
-				all_mapped = false;
+			let Some(pa) = translate_session_va(ram, root, va_lo, va_hi) else {
+				return false;
+			};
+			let clen = chunk as usize;
+			if !pa.checked_add(clen).is_some_and(|e| e <= ram.byte_len()) {
+				return false;
 			}
+			let fill_byte = if is_mask {
+				if !double_height_mask || off < half { 0xFF } else { 0x00 }
+			} else {
+				0x00
+			};
+			plan.push((pa, clen, fill_byte));
 			off += chunk;
 		}
-		if save_full && all_mapped && saved_bytes.len() == cj as usize {
+		self.surface_pas.insert(h, bmobj_pa);
+		if self.blanked_handles.contains(&h) {
+			return false;
+		}
+		let save_full = !self.saved_surfaces.contains_key(&h) && cj <= 262_144;
+		let mut saved_bytes = if save_full { Vec::with_capacity(cj as usize) } else { Vec::new() };
+		let mut originals: Vec<Vec<u8>> = Vec::with_capacity(plan.len());
+		for &(pa, clen, _) in &plan {
+			let mut orig = vec![0u8; clen];
+			if !ram.read_bytes(pa, &mut orig) {
+				return false;
+			}
+			if save_full {
+				saved_bytes.extend_from_slice(&orig);
+			}
+			originals.push(orig);
+		}
+		let mut wrote_any = false;
+		for (&(pa, clen, fill_byte), original) in plan.iter().zip(originals.into_iter()) {
+			if self.blanked_chunk_pas.contains(&pa) {
+				continue;
+			}
+			if ram.fill_bytes(pa, clen, fill_byte) {
+				self.blanked_chunks.push(BlankedChunk { pa, original, fill_byte });
+				self.blanked_chunk_pas.insert(pa);
+				wrote_any = true;
+			}
+		}
+		if save_full && saved_bytes.len() == cj as usize {
 			let eff_delta = if ldelta != 0 {
 				ldelta
 			} else {
@@ -2577,7 +2814,7 @@ impl ModernCursorSuppressor {
 				},
 			);
 		}
-		if all_mapped && (wrote_any || !self.blanked_chunks.is_empty()) {
+		if wrote_any || !self.blanked_chunks.is_empty() {
 			self.blanked_handles.insert(h);
 		}
 		wrote_any
@@ -10604,5 +10841,151 @@ mod tests {
 				(FreeGemCursorSuppressor::PS2_STI_PA as u64, 1),
 			]
 		);
+	}
+
+	#[test]
+	fn modern_cursor_try_blank_surface_atomic_plan_writes_zero_bytes_on_partial_map() {
+		let mut ram = vec![0u8; 16 * 4096];
+		let pd_pa = 0x1000usize;
+		let pt_pa = 0x2000usize;
+		let bmobj_pa = 0x3000usize;
+		let live_pool_pa = 0x4000usize;
+		let pv_va = 0xFF92_30A0u32; // spans into 0xFF92_4000 (unmapped second page)
+
+		// Map only the first page (0xFF92_3000 -> live_pool_pa) and leave 0xFF92_4000 unmapped.
+		w32_ram(&mut ram, (pd_pa >> 2) + ((pv_va >> 22) & 0x3FF) as usize, (pt_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + ((pv_va >> 12) & 0x3FF) as usize, (live_pool_pa as u32) | 1);
+
+		// Non-inline sentinel pattern (delta = 0 after shifting bmobj_pa to 0x30A0) so we specifically
+		// exercise Part A's atomic chunk-plan check without being short-circuited by the inline check.
+		let bmobj_non_inline = bmobj_pa + 0xA0;
+		let h = (GDI_TYPE_BITMAP << 16) | 0x017A;
+		let sw = bmobj_non_inline >> 2;
+		w32_ram(&mut ram, sw, h);
+		w32_ram(&mut ram, sw + 5, h);
+		w32_ram(&mut ram, sw + 8, 32);
+		w32_ram(&mut ram, sw + 9, 32);
+		w32_ram(&mut ram, sw + 10, 4096);
+		w32_ram(&mut ram, sw + 11, pv_va);
+
+		ram[live_pool_pa + 0xA0..live_pool_pa + 0x1000].fill(0x5A);
+
+		let mut sup = ModernCursorSuppressor::default();
+		sup.color_handles.insert(h);
+		let root = PageRoot { mode: PageMode::P32, root_pa: pd_pa, quad: 0 };
+		assert!(!sup.try_blank_surface_at(&mut ram[..], root, sw));
+		assert_eq!(sup.blanked_chunk_count(), 0);
+		assert!(!sup.blanked_handles.contains(&h));
+		assert!(ram[live_pool_pa + 0xA0..live_pool_pa + 0x1000].iter().all(|&b| b == 0x5A));
+	}
+
+	#[test]
+	fn modern_cursor_selects_session_pd_matching_inline_bmobj_over_stale_pd() {
+		let mut ram = vec![0u8; 24 * 4096];
+		let stale_pd_pa = 0x1000usize; // lower PA (would have won .first())
+		let stale_pt_pa = 0x2000usize;
+		let good_pd_pa = 0x3000usize;
+		let good_pt_pa = 0x4000usize;
+		let cur_pa = 0x5000usize;
+		let bmobj_pa = 0x6000usize;
+		let decoy_pool_pa = 0x7000usize;
+		let pair_pa = 0x8000usize;
+		let gasyscur_pa = 0x9000usize;
+
+		let cur_va = 0xFF83_3878u32;
+		let pv_va = 0xFF92_30A0u32;
+		let bmobj_va = 0xFF92_3000u32;
+		let cur_pa_obj = cur_pa + 0x878;
+
+		// Both PDs map the anchor cursor page to cur_pa, but stale_pd maps bmobj_va to decoy_pool_pa
+		// while good_pd maps bmobj_va directly to bmobj_pa (matching inline pvBits!).
+		for (pd, pt, mapped_bm) in [
+			(stale_pd_pa, stale_pt_pa, decoy_pool_pa),
+			(good_pd_pa, good_pt_pa, bmobj_pa),
+		] {
+			w32_ram(&mut ram, (pd >> 2) + ((cur_va >> 22) & 0x3FF) as usize, (pt as u32) | 1);
+			w32_ram(&mut ram, (pt >> 2) + ((cur_va >> 12) & 0x3FF) as usize, (cur_pa as u32) | 1);
+			w32_ram(&mut ram, (pt >> 2) + ((bmobj_va >> 12) & 0x3FF) as usize, (mapped_bm as u32) | 1);
+		}
+		// Only good_pd maps the second page of the 4096-byte bitmap at pv_va + 0xF60.
+		let bmobj_page2_pa = 0xA000usize;
+		w32_ram(&mut ram, (good_pt_pa >> 2) + (((bmobj_va + 0x1000) >> 12) & 0x3FF) as usize, (bmobj_page2_pa as u32) | 1);
+
+		let h_color = (GDI_TYPE_BITMAP << 16) | 0x0728;
+		// Win7/Vista-layout USCU cursor (no pSelf, POOL_TAG_USCU at base - 4).
+		let cw = cur_pa_obj >> 2;
+		w32_ram(&mut ram, cw - 1, POOL_TAG_USCU);
+		w32_ram(&mut ram, cw + 6, OCR_FIRST);
+		w32_ram(&mut ram, cw + 7, (RT_CURSOR << 16) | 0xC001);
+		w32_ram(&mut ram, cw + 11, h_color);
+
+		// gasyscur entry so win7 cursor VA registers in by_va.
+		w32_ram(&mut ram, gasyscur_pa >> 2, OCR_FIRST);
+		w32_ram(&mut ram, (gasyscur_pa >> 2) + 1, cur_va);
+		w32_ram(&mut ram, (gasyscur_pa >> 2) + 2, OCR_FIRST + 1);
+		w32_ram(&mut ram, (gasyscur_pa >> 2) + 3, 0xFF83_4000);
+
+		// Inline BMOBJ at bmobj_pa with pvBits at +0xA0 (cj = 4096).
+		let bw = bmobj_pa >> 2;
+		w32_ram(&mut ram, bw, h_color);
+		w32_ram(&mut ram, bw + 5, h_color);
+		w32_ram(&mut ram, bw + 8, 32);
+		w32_ram(&mut ram, bw + 9, 32);
+		w32_ram(&mut ram, bw + 10, 4096);
+		w32_ram(&mut ram, bw + 11, pv_va);
+		ram[bmobj_pa + 0xA0..bmobj_pa + 0x1000].fill(0x77);
+		ram[bmobj_page2_pa..bmobj_page2_pa + 0xA0].fill(0x77);
+		ram[decoy_pool_pa + 0xA0..decoy_pool_pa + 0x1000].fill(0xCC);
+
+		w32_ram(&mut ram, pair_pa >> 2, cur_va);
+		w32_ram(&mut ram, (pair_pa >> 2) + 1, cur_va);
+		w32_ram(&mut ram, (pair_pa >> 2) + 6, 400);
+		w32_ram(&mut ram, (pair_pa >> 2) + 7, 300);
+
+		let mut sup = ModernCursorSuppressor::default();
+		let shape = sup.suppress_immediately(&mut ram, Some((400, 300)), true);
+		assert_eq!(shape.and_then(|s| s.name), Some("arrow"));
+		assert_eq!(sup.page_root.map(|r| r.root_pa), Some(good_pd_pa));
+		assert!(sup.is_suppressed());
+		assert!(ram[bmobj_pa + 0xA0..bmobj_pa + 0x1000].iter().all(|&b| b == 0x00));
+		assert!(ram[bmobj_page2_pa..bmobj_page2_pa + 0xA0].iter().all(|&b| b == 0x00));
+		assert!(ram[decoy_pool_pa + 0xA0..decoy_pool_pa + 0x1000].iter().all(|&b| b == 0xCC));
+	}
+
+	#[test]
+	fn modern_cursor_skips_foreign_session_inline_bmobj_collision() {
+		let mut ram = vec![0u8; 16 * 4096];
+		let s1_pd_pa = 0x1000usize;
+		let s1_pt_pa = 0x2000usize;
+		let foreign_bmobj_pa = 0x3000usize;
+		let s1_live_pool_pa = 0x4000usize;
+		let s1_live_pool_pa2 = 0x5000usize;
+		let pv_va = 0xFF92_30A0u32;
+
+		// Even when ALL chunks of foreign pvBits happen to be mapped in Session 1's PD,
+		// they map to s1_live_pool_pa (NOT foreign_bmobj_pa), so try_blank_surface_at must reject it.
+		w32_ram(&mut ram, (s1_pd_pa >> 2) + ((pv_va >> 22) & 0x3FF) as usize, (s1_pt_pa as u32) | 1);
+		w32_ram(&mut ram, (s1_pt_pa >> 2) + ((pv_va >> 12) & 0x3FF) as usize, (s1_live_pool_pa as u32) | 1);
+		w32_ram(&mut ram, (s1_pt_pa >> 2) + (((pv_va + 0x1000) >> 12) & 0x3FF) as usize, (s1_live_pool_pa2 as u32) | 1);
+
+		let h = (GDI_TYPE_BITMAP << 16) | 0x0098;
+		let bw = foreign_bmobj_pa >> 2;
+		w32_ram(&mut ram, bw, h);
+		w32_ram(&mut ram, bw + 5, h);
+		w32_ram(&mut ram, bw + 8, 32);
+		w32_ram(&mut ram, bw + 9, 32);
+		w32_ram(&mut ram, bw + 10, 4096);
+		w32_ram(&mut ram, bw + 11, pv_va);
+		ram[s1_live_pool_pa..s1_live_pool_pa + 4096].fill(0x47);
+		ram[s1_live_pool_pa2..s1_live_pool_pa2 + 4096].fill(0x47);
+
+		let mut sup = ModernCursorSuppressor::default();
+		sup.color_handles.insert(h);
+		let root = PageRoot { mode: PageMode::P32, root_pa: s1_pd_pa, quad: 0 };
+		assert!(!sup.try_blank_surface_at(&mut ram[..], root, bw));
+		assert!(!sup.surface_pas.contains_key(&h));
+		assert_eq!(sup.blanked_chunk_count(), 0);
+		assert!(ram[s1_live_pool_pa..s1_live_pool_pa + 4096].iter().all(|&b| b == 0x47));
+		assert!(ram[s1_live_pool_pa2..s1_live_pool_pa2 + 4096].iter().all(|&b| b == 0x47));
 	}
 }
